@@ -1680,8 +1680,8 @@ function resolveRow(
     .filter((h, i, all) => all.findIndex((x) => x.board === h.board && x.id === h.id) === i)
     // A visit never goes on an install, even one its WO is on.
     .filter((h) => !asVisit || h.board !== "install");
-  // Corrigo reuses ST# numbers (12/1): another customer's ticket with this number is another job. The row neither
-  // updates it nor counts it as a copy to merge.
+  // Corrigo reuses ST# numbers (12/1): a ticket with this number at another Corrigo service location is another job.
+  // The row neither updates it nor counts it as a copy to merge.
   const otherCustomers = opts.byCorrigoId
     ? []
     : numbered.filter((h) => !customerFitsHit(h, { account: opts.fileAccount, customer: rec.customer, location: rec.serviceLocation }));
