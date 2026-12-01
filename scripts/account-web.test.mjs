@@ -407,3 +407,20 @@ test("possible match at our street address: our first name word is enough", () =
   const other = place("c2", "Christie's Seafood Market", 29.70001, -95.4, { street: "77 Z St", zip: "77057" });
   assert.equal(web.webCheck(ours, [other, christies]).place.id, "c1");
 });
+
+test("the listing is our name plus some of our location's words", () => {
+  const same = web.sameBusiness;
+  assert.equal(same("Tostada Regia Airline", "Tostada Regia - Airline Dr."), true);
+  assert.equal(same("Tostada Regia Park Place", "Tostada Regia - Park Place Blvd"), true);
+  assert.equal(same("Tostada Regia Westheimer", "Tostada Regia - Westheimer Rd"), true);
+  assert.equal(same("Gringo's Rosenberg", "Gringo's - Rosenberg (F)"), true);
+  assert.equal(same("DoubleTree by Hilton Laredo", "Doubletree by Hilton- Laredo, TX"), true);
+  assert.equal(same("Tostada Regia Pasadena", "Tostada Regia - Southmore Ave"), false, "a word our location lacks");
+  assert.equal(same("Tostada Regia Long Point", "Tostada Regia - Westheimer Rd"), false, "another branch");
+  assert.equal(same("Tostada Regia Airline", "Tostada Regia"), false, "no location of ours to compare");
+  assert.equal(same("Black Rock Bar Pearland", "Black Rock Coffee - Pearland"), false, "the kinds differ");
+  // At our pin and our address: listed at this address.
+  const t = place("t1", "Tostada Regia Airline", 29.86032, -95.38564, { street: "6747 Airline Dr", zip: "77076" });
+  const c = web.webCheck(acct("Tostada Regia - Airline Dr.", 29.8605, -95.3857, "6747 Airline Dr, Houston, TX 77076"), [t]);
+  assert.deepEqual([c.status, c.place.id, c.sameAddress], ["same", "t1", true]);
+});
