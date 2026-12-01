@@ -62,6 +62,9 @@ test("two people, one line: the last save wins and the second phone is told", as
     const second = await A.saveLine(db.sql, "u-b", { lineId: line.id, qty: 5, seenAt: line.countedAt });
     assert.deepEqual(second.alsoCounted, { by: "A", from: 4, to: 5 });
     assert.equal(second.line.qty, 5);
+    // One person's own two saves in a row (Enter, then the box losing focus) never read as someone else's.
+    const again = await A.saveLine(db.sql, "u-b", { lineId: line.id, qty: 5, seenAt: line.countedAt });
+    assert.equal(again.alsoCounted, null);
   } finally {
     await db.pg.close();
   }

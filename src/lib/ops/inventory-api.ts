@@ -496,7 +496,9 @@ export async function saveLine(sql: Sql, userId: string, input: z.input<typeof s
   const prev = rows[0];
   if (!prev) throw new Error(CLOSED_MESSAGE);
   const line = await lineById(sql, d.lineId);
-  const alsoCounted = prev.old_at && prev.old_at !== d.seenAt && prev.old_by ? { by: prev.old_by, from: prev.old_qty == null ? null : Number(prev.old_qty), to: qty } : null;
+  // Someone else saved it since this phone read it (one's own repeat save isn't "someone else").
+  const alsoCounted =
+    prev.old_at && prev.old_at !== d.seenAt && prev.old_by && prev.old_by !== actor ? { by: prev.old_by, from: prev.old_qty == null ? null : Number(prev.old_qty), to: qty } : null;
   return { line, alsoCounted };
 }
 
@@ -712,3 +714,12 @@ export const clearInventorySheet = createServerFn({ method: "POST" })
   .middleware([deskMiddleware])
   .validator(sheetIdInput)
   .handler(async ({ data, context }) => clearSheet(await ready(), context.userId, data));
+
+/** The catalog's live model names, for "Found a machine not on the list". */
+export async function loadEquipmentModels(sql: Sql): Promise<string[]> {
+  return (await sql.query<{ name: string }>("select name from directory_equipment where archived = false and coalesce(btrim(name), '') <> '' order by lower(name)")).map((r) => r.name);
+}
+
+export const listInventoryModelNames = createServerFn({ method: "GET" })
+  .middleware([deskMiddleware])
+  .handler(async () => loadEquipmentModels(await ready()));

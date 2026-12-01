@@ -142,3 +142,26 @@ export const COUNTED_ITEM_SQL = (alias: string): string =>
 
 export const CLOSED_MESSAGE = "This count is closed";
 export const SAVE_LABELS = { saving: "Saving…", saved: "Saved", failed: "Not saved — tap to retry" } as const;
+
+/**
+ * One line's save state on a phone. A weak barn signal must never leave a line reading "Saved" when it isn't: only a
+ * line being sent can become saved or failed, and a failure keeps the typed number for the retry.
+ */
+export type SaveStatus = "idle" | "saving" | "saved" | "failed";
+export type SaveState = { value: string; status: SaveStatus };
+export function lineSaveState(prev: SaveState, ev: { type: "typed" | "sent" | "saved" | "failed"; value?: string }): SaveState {
+  switch (ev.type) {
+    case "typed":
+      return { value: ev.value ?? "", status: "idle" };
+    case "sent":
+      return { ...prev, status: "saving" };
+    case "saved":
+      return prev.status === "saving" ? { ...prev, status: "saved" } : prev;
+    case "failed":
+      return prev.status === "saving" ? { ...prev, status: "failed" } : prev;
+  }
+}
+
+export function saveLabel(status: SaveStatus): string | null {
+  return status === "idle" ? null : SAVE_LABELS[status];
+}
