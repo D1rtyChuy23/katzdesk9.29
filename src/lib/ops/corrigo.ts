@@ -1026,16 +1026,26 @@ export function parseCorrigoMatrix(matrix: string[][]): CorrigoParse {
       corrigoId: cell(row, cols.corrigoId) || null,
       total: total && Number.isFinite(Number(total)) ? Number(total) : null,
     };
-    // Corrigo reuses ST# numbers (12/1: WO-1123 for two customers): one row per number and customer.
+    // Corrigo reuses ST# numbers (12/1: WO-1123 for two customers): one row per number, customer and service location.
+    // A line with no customer joins the number's last work order; one with no location, its customer's last.
     const custKey = normalizeCustomerKey(stripServiceChannelId(rec.customer));
+    const locKey = normalizeCustomerKey(stripServiceChannelId(rec.serviceLocation));
     const bare = `${matchKey}|`;
-    let key = custKey ? `${matchKey}|${custKey}` : (lastKey.get(matchKey) ?? bare);
+    const byCustomer = `${matchKey}|${custKey}`;
+    const key = !custKey
+      ? (lastKey.get(matchKey) ?? bare)
+      : locKey
+        ? `${byCustomer}|${locKey}`
+        : (lastKey.get(byCustomer) ?? lastKey.get(`${matchKey}|`) ?? byCustomer);
     if (custKey && !lastKey.has(matchKey) && byKey.has(bare) && !byKey.has(key)) {
       // A line with no customer came first: it is this customer's work order.
       byKey.set(key, byKey.get(bare)!);
       byKey.delete(bare);
     }
-    if (custKey) lastKey.set(matchKey, key);
+    if (custKey) {
+      lastKey.set(matchKey, key);
+      lastKey.set(byCustomer, key);
+    }
     rec.rowKey = key;
     const prev = byKey.get(key);
     // Several lines for one work order (cost lines, subtotals): a later non-blank cell wins; a blank never wipes one.
@@ -1690,7 +1700,12 @@ function resolveRow(
   const hinted = route.board;
   const live = group.filter((h) => !h.duplicateOf);
   const pool = live.length ? live : group;
-  const woHit = pickKeeper(preferFileCustomerInstalls(attachableHits(pool, rec.customer, wrapped, today, rec), rec.customer), hinted);
+  const attachable = preferFileCustomerInstalls(attachableHits(pool, rec.customer, wrapped, today, rec), rec.customer);
+  // A ticket of the row's own customer wins over one whose customer differs (12/1: after a reused number was split).
+  const fileNames = { account: opts.fileAccount, customer: rec.customer };
+  const differs = (h: CorrigoHit) => h.board !== "install" && !opts.byCorrigoId && customerDiffers(h.customer, fileNames);
+  const own = attachable.filter((h) => !differs(h));
+  const woHit = pickKeeper(own.length ? own : attachable, hinted);
   const pick = !woHit && hinted === "install" ? installCandidates(rec, opts.installs ?? [], opts.catalog ?? []) : null;
   const existing = woHit ?? pick?.choice ?? null;
   // After the wrap, a copy from the other cycle than the chosen ticket, or another customer's, is a different job.
@@ -1699,7 +1714,8 @@ function resolveRow(
     !!existing &&
     wrapped &&
     (recentTicket(h, today) !== recentTicket(existing, today) || !customersCompatible(h.customer, existing.customer));
-  const extras = others.filter((h) => !otherJob(h));
+  // Another customer's ticket with the number is never a copy to merge into this row's (12/1).
+  const extras = others.filter((h) => !otherJob(h) && !(existing && !differs(existing) && differs(h)));
   const board = existing?.board ?? hinted;
   const oldStatus = existing?.status ?? null;
   const resolved = boardStatus(board, rec.statusRaw, rec.completedAt, oldStatus);
@@ -1858,20 +1874,21 @@ export function customerFitsHit(
 }
 
 /**
- * The row names another customer than its ticket's (12/1): its name is a live account (exactly, or by its clean-list
- * name) that isn't the ticket's, and neither the account nor the name as written reads as the ticket's customer, even
- * loosely ("Café Alpha LLC" is Cafe Alpha). Blank and Walk-In names never differ. Such a row starts unticked.
+ * The row names another customer than its ticket's (Chuy, 12/1: "A different customer alone starts unticked"): its
+ * name as written isn't the ticket's customer, even loosely ("Café Alpha LLC" is Cafe Alpha; a ServiceChannel id is
+ * dropped), and the account it names (exactly, or by its clean-list name) isn't the ticket's either. Blank and Walk-In
+ * names never differ. Such a row starts unticked; it never goes on that ticket by itself at Confirm.
  */
 export function customerDiffers(
   ticketCustomer: string | null | undefined,
   file: { account?: string | null; customer?: string | null },
 ): boolean {
-  const account = String(file.account ?? "").trim();
   const ticket = String(ticketCustomer ?? "").trim();
-  if (!account || !ticket || isWalkIn(account) || isWalkIn(ticket)) return false;
-  const written = stripServiceChannelId(file.customer);
-  const same = (n: string) => !!n.trim() && (customersCompatible(ticket, n) || customersLooselyMatch(ticket, n));
-  return !same(account) && !same(written);
+  const written = stripServiceChannelId(file.customer).trim();
+  const account = String(file.account ?? "").trim();
+  if (!ticket || isWalkIn(ticket) || !written || isWalkIn(written)) return false;
+  const same = (n: string) => !!n && (customersCompatible(ticket, n) || customersLooselyMatch(ticket, n));
+  return !same(written) && !(account && !isWalkIn(account) && same(account));
 }
 
 const sameText = (a: string | null | undefined, b: string | null | undefined) =>

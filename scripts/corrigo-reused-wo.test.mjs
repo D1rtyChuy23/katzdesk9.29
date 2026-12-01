@@ -141,14 +141,74 @@ test("the same customer spelled another way still updates its ticket", async () 
 
 const LOC_HEAD = [...HEAD, "Service Location Name"];
 
-test("a name no account has still matches by number, as before (a ticket filed under a picked account)", async () => {
+test("a different name no account has stays on its ticket but unticked, with a New ticket choice (review, 12/1)", async () => {
   const { pg, sql, ticket, net } = await freshDb();
   try {
+    const church = await ticket("WO-1123", "ZZ Rock Church", 300);
+    const alone = await previewCorrigoRecords(sql, file([["1123", "Completed", "Menil Foundation Inc", "Request", "Grinder", "$185.00"]]));
+    const row = alone.rows.find((r) => r.canonicalWo === "WO-1123");
+    assert.deepEqual([row.action, row.jobId, row.holdBack, !!row.reusedNumber], ["update", church, true, true]);
+    // With the church's own row in the file, the other is a new ticket and the church takes its $0.00.
+    const both = await previewCorrigoRecords(
+      sql,
+      file([
+        ["1123", "Completed", "Menil Foundation Inc", "Request", "Grinder", "$185.00"],
+        ["1123", "Completed", "ZZ Rock Church", "Request", "Leak", "$0.00"],
+      ]),
+    );
+    const menil = rowFor(both, "WO-1123", "Menil Foundation Inc");
+    assert.deepEqual([menil.action, menil.jobId, menil.holdBack, menil.newTicket], ["create", null, true, true]);
+    await applyCorrigoRows(sql, both.rows.filter((r) => !r.holdBack && !r.needsReview), "boss");
+    assert.equal(await net(church), 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("the same customer's name as written still matches by number, ticked", async () => {
+  const { pg, sql, ticket } = await freshDb();
+  try {
     const diner = await ticket("WO-1150", "ZZ Test Diner", 120);
-    const preview = await previewCorrigoRecords(sql, file([["1150", "Completed", "Some Corrigo Spelling LLC", "Request", "Leak", "$95.00"]]));
+    const preview = await previewCorrigoRecords(sql, file([["1150", "Completed", "ZZ Test Diner LLC", "Request", "Leak", "$95.00"]]));
     const row = preview.rows.find((r) => r.canonicalWo === "WO-1150");
-    assert.equal(row.jobId, diner);
-    assert.equal(row.action, "update");
+    assert.deepEqual([row.action, row.jobId, row.holdBack ?? false], ["update", diner, false]);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("two customers' rows with one number and no ticket yet make two tickets at Confirm (review, 12/1)", async () => {
+  const { pg, sql, query } = await freshDb();
+  try {
+    const preview = await previewCorrigoRecords(
+      sql,
+      file([
+        ["1123", "Completed", "ZZ Rock Church", "Request", "Leak", "$0.00"],
+        ["1123", "Completed", "ZZ Arts Foundation", "Request", "Grinder", "$185.00"],
+      ]),
+    );
+    assert.deepEqual(preview.rows.map((r) => r.action), ["create", "create"]);
+    await applyCorrigoRows(sql, preview.rows, "boss");
+    const made = await query("select customer, corrigo_net::float as net, duplicate_of from service_jobs where wo = 'WO-1123' order by id");
+    assert.deepEqual(made, [
+      { customer: "ZZ Rock Church", net: 0, duplicate_of: null },
+      { customer: "ZZ Arts Foundation", net: 185, duplicate_of: null },
+    ]);
+    // Imported again, each row finds its own ticket and nothing new is made (review, 12/1: an unwrapped desk).
+    const again = await previewCorrigoRecords(
+      sql,
+      file([
+        ["1123", "Completed", "ZZ Rock Church", "Request", "Leak", "$0.00"],
+        ["1123", "Completed", "ZZ Arts Foundation", "Request", "Grinder", "$190.00"],
+      ]),
+    );
+    const ids = made.length && (await query("select id from service_jobs where wo = 'WO-1123' order by id")).map((r) => r.id);
+    assert.deepEqual(again.rows.map((r) => [r.action, r.jobId, r.holdBack ?? false, r.conflictIds]), [
+      ["update", ids[0], false, null],
+      ["update", ids[1], false, null],
+    ]);
+    await applyCorrigoRows(sql, again.rows, "boss");
+    assert.deepEqual((await query("select corrigo_net::float as net from service_jobs where wo = 'WO-1123' order by id")).map((r) => r.net), [0, 190]);
   } finally {
     await pg.close();
   }
@@ -168,6 +228,14 @@ test("another Corrigo service location with the same number is another job, even
     assert.equal(row.holdBack, true);
     await applyCorrigoRows(sql, preview.rows, "boss");
     assert.equal(await net(store), 200);
+    // The other store's ticket is its own: the end-of-import merge doesn't fold it into #546's (review, 12/1).
+    assert.deepEqual(
+      await query("select service_location, duplicate_of from service_jobs where wo = 'WO-1160' order by id"),
+      [
+        { service_location: "ZZ Test Diner #546", duplicate_of: null },
+        { service_location: "ZZ Test Diner #612", duplicate_of: null },
+      ],
+    );
     // The same location (its ServiceChannel id aside) is the same job.
     const again = await previewCorrigoRecords(
       sql,
@@ -185,4 +253,16 @@ test("the import screen offers New ticket instead on a reused number, and keys r
   assert.match(screen, /data-testid="corrigo-reused-new-ticket"/);
   assert.match(screen, /New ticket instead/);
   assert.match(screen, /r\.reusedNumber && drafts\[rowKey\(r\)\]\?\.asNew \? r\.reusedNumber\.asNew : r/);
+});
+
+test("one customer's two stores with one number stay two rows in the file (review, 12/1)", () => {
+  const recs = file(
+    [
+      ["1160", "Completed", "ZZ Test Diner", "Request", "Leak", "$81.00", "ZZ Test Diner #612"],
+      ["1160", "Completed", "ZZ Test Diner", "Request", "Leak", "$201.00", "ZZ Test Diner #546"],
+      ["1160", "", "ZZ Test Diner", "", "", "", ""],
+    ],
+    LOC_HEAD,
+  );
+  assert.deepEqual(recs.map((r) => [r.serviceLocation, r.total]), [["ZZ Test Diner #612", 81], ["ZZ Test Diner #546", 201]]);
 });

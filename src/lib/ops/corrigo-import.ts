@@ -16,6 +16,7 @@ import {
   corrigoReopens,
   corrigoReviewReason,
   crossCyclePairs,
+  customerDiffers,
   customerFitsHit,
   deskHasWrapped,
   exactMachines,
@@ -328,9 +329,14 @@ async function findExistingHit(
     ...match.conflicts,
   ]
     .filter((h, i, all) => all.findIndex((x) => x.board === h.board && x.id === h.id) === i)
-    // Another customer's ticket with a reused number is another job (12/1), as in the preview.
+    // A ticket at another Corrigo service location is another job (12/1): a row Confirm looks up by its number never
+    // goes on it. Neither does a ticket of another customer, below (a differing customer's update is only ever the
+    // preview's row, ticked by the person).
     .filter((h) => customerFitsHit(h, { account: fileCustomer, customer: row?.fileCustomer, location: row?.serviceLocation }));
-  return pickKeeper(preferFileCustomerInstalls(attachableHits(group, fileCustomer, rolled, today, row), fileCustomer), preferredBoard);
+  const attachable = preferFileCustomerInstalls(attachableHits(group, fileCustomer, rolled, today, row), fileCustomer);
+  // Of those, another customer's ticket is left alone (after the wrap rules, which count every customer on the number).
+  const names = { account: fileCustomer, customer: row?.fileCustomer ?? fileCustomer };
+  return pickKeeper(attachable.filter((h) => h.board === "install" || !customerDiffers(h.customer, names)), preferredBoard);
 }
 
 /**

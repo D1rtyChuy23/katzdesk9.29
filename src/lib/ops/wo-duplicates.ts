@@ -1,5 +1,6 @@
 import { customersCompatible, isWalkIn, woCanonical, woMatchKey } from "./corrigo";
 import { normalizeCustomerKey } from "./customer-key";
+import { stripServiceChannelId } from "./billing-rules";
 import { closedBillMergeRefusal, openLinkedRebuildsSql } from "./rebuild-link";
 import { listedAccountSql } from "./bill-account";
 
@@ -39,12 +40,14 @@ export type ServiceDupRow = {
   duplicate_of: number | null;
   /** Merged into an install (10/30): hidden, and never merged with another ticket. */
   merged_install_id?: number | null;
+  /** Corrigo's Service Location Name: two different ones are two jobs (12/1). */
+  service_location?: string | null;
 };
 
 const DUP_COLS = `
   id, kind, call_id, customer, contact, phone, equipment, issue, call_type,
   technician, wo, status, notes, work_done, completed_at, scheduled, received,
-  urgency, done, duplicate_of, merged_install_id
+  urgency, done, duplicate_of, merged_install_id, service_location
 `;
 
 export function mergeNotes(keeper: string | null | undefined, extra: string | null | undefined): string | null {
@@ -731,7 +734,10 @@ export async function tryMergeServiceDuplicate(
   if (extra.duplicate_of) {
     return extra.duplicate_of === keeper.id ? "merged" : "skipped";
   }
-  if (customersCompatible(keeper.customer, extra.customer)) {
+  // Two Corrigo service locations are two jobs (12/1: Corrigo reuses WO numbers), even for one customer.
+  const loc = (v: string | null | undefined) => normalizeCustomerKey(stripServiceChannelId(v));
+  const otherSite = !!loc(keeper.service_location) && !!loc(extra.service_location) && loc(keeper.service_location) !== loc(extra.service_location);
+  if (!otherSite && customersCompatible(keeper.customer, extra.customer)) {
     const result = await mergeServiceJobs(sql, keeper.id, extra.id, actor);
     if (result && "refused" in result) return { result: "held", reason: result.refused, keeperId: keeper.id, extraId: extra.id };
     if (!result) return "skipped";
