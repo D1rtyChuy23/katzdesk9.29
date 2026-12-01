@@ -147,7 +147,25 @@ export function kindWords(name: string | null | undefined): string[] {
 export function sameBusiness(listingName: string | null | undefined, accountName: string | null | undefined): boolean {
   if (sameWords(baseName(listingName), baseName(accountName))) return true;
   // The listing may carry our location without a separator: "Tostada Regia Long Point" is "Tostada Regia - Long Point".
-  return baseName(accountName) !== String(accountName ?? "").trim() && sameWords(listingName, accountName);
+  if (baseName(accountName) === String(accountName ?? "").trim()) return false;
+  return sameWords(listingName, accountName) || locationWords(listingName, accountName);
+}
+
+/**
+ * The listing is our name plus some of our location's words: "Tostada Regia Airline" is "Tostada Regia - Airline Dr.",
+ * "Gringo's Rosenberg" is "Gringo's - Rosenberg (F)". The listing may leave out our street type ("Dr", "Blvd") or
+ * "TX"; it may not add a word our location lacks ("Tostada Regia Pasadena" is not "Tostada Regia - Southmore Ave").
+ */
+function locationWords(listingName: string | null | undefined, accountName: string | null | undefined): boolean {
+  const base = businessWords(baseName(accountName));
+  const ours = businessWords(accountName);
+  const theirs = businessWords(listingName);
+  if (!base.length || theirs.length <= base.length || !base.every((w, i) => w === theirs[i])) return false;
+  const location = new Set(ours.slice(base.length));
+  if (!theirs.slice(base.length).every((w) => location.has(w))) return false;
+  const ka = kindWords(accountName).join(" ");
+  const kb = kindWords(listingName).join(" ");
+  return ka === kb || !ka || !kb;
 }
 
 function sameWords(listingName: string | null | undefined, accountName: string | null | undefined): boolean {
