@@ -48,7 +48,9 @@ test("the Map's counts: by name, then by id", async () => {
   await setId(q, "pm_jobs", pm, cafe); // a rename left the old name
   const prov = (await q("insert into network_providers (name) values ('ZZ Repair') returning id"))[0].id;
   await q("insert into customer_providers (customer, provider_id, role) values ('ZZ Map Cafe ', $1, 'primary')", [prov]);
-  const rows = async (byId) => Object.fromEntries((await q(accountGeoSql(byId), ["2026-11-26", 14])).map((r) => [r.name, r]));
+  // "Today" for the counts is the database's own date, as the tickets' dates are (a fixed date broke on 11/29).
+  const [{ today }] = await q("select current_date::text as today");
+  const rows = async (byId) => Object.fromEntries((await q(accountGeoSql(byId), [today, 14])).map((r) => [r.name, r]));
   const a = await rows(false);
   assert.deepEqual([a["ZZ Map Cafe"].open_calls, a["ZZ Map Cafe"].open_tlcs, a["ZZ Map Cafe"].past_due_calls, a["ZZ Map Cafe"].open_pms, a["ZZ Map Cafe"].out_of_network], [2, 0, 2, 0, false]);
   assert.equal(a["ZZ Map Other"].open_calls, 0);
