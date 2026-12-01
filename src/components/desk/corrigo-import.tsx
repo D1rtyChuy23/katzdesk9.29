@@ -189,7 +189,8 @@ export function CorrigoImportButton({
 }
 
 function rowKey(row: CorrigoPreviewRow) {
-  return row.matchKey || row.canonicalWo || row.wo;
+  // The ST# with the customer (12/1): Corrigo reuses numbers, so two rows can share one.
+  return row.rowKey || row.matchKey || row.canonicalWo || row.wo;
 }
 
 type RowDraft = {
@@ -204,6 +205,8 @@ type RowDraft = {
   installChoice?: number | null;
   /** A pre-install visit the person says is the install ticket after all (11/14): the row goes on the install. */
   asInstall?: boolean;
+  /** A reused number the person says is another job (12/1): the row is a new ticket. */
+  asNew?: boolean;
 };
 
 /** A row with no account to write with starts unticked: it needs one picked (10/28). */
@@ -261,8 +264,16 @@ function PreviewBody({
   }, [preview]);
 
   // A pre-install visit the person turned back into the install ticket is that row (11/14).
-  const base = useMemo(() => preview.rows.map((r) => (r.preInstall && drafts[rowKey(r)]?.asInstall ? r.preInstall.asInstall : r)), [preview.rows, drafts]);
+  // A reused number the person made a new ticket is that row (12/1).
+  const base = useMemo(
+    () =>
+      preview.rows.map((r) =>
+        r.preInstall && drafts[rowKey(r)]?.asInstall ? r.preInstall.asInstall : r.reusedNumber && drafts[rowKey(r)]?.asNew ? r.reusedNumber.asNew : r,
+      ),
+    [preview.rows, drafts],
+  );
   const visitOf = useMemo(() => new Map(preview.rows.filter((r) => r.preInstall).map((r) => [rowKey(r), r.preInstall!])), [preview.rows]);
+  const reusedOf = useMemo(() => new Map(preview.rows.filter((r) => r.reusedNumber).map((r) => [rowKey(r), r.reusedNumber!])), [preview.rows]);
   // The rows as the import will write them with each install row's choice, in file order (the import repeats this).
   const rows = useMemo(
     () =>
@@ -352,7 +363,7 @@ function PreviewBody({
       const d = drafts[rowKey(row)];
       const applicableRow = row.action === "update" || row.action === "create";
       // The picker's options stay here; the import re-reads the chosen install itself.
-      const lean = { ...row, installOptions: null, installState: null, account: null, preInstall: null };
+      const lean = { ...row, installOptions: null, installState: null, account: null, preInstall: null, reusedNumber: null };
       if (!applicableRow || !d?.selected) return { ...lean, action: "skip" as const };
       const customer = customerOf(row, d).trim() || row.customer;
       return { ...lean, customer };
@@ -592,6 +603,25 @@ function PreviewBody({
                             data-testid="corrigo-preinstall-override"
                           />
                           Treat as the install ticket
+                        </label>
+                      </span>
+                    ) : null}
+                    {reusedOf.get(key) && !locked ? (
+                      <span className="mt-1 block text-[11px] font-normal normal-case tracking-normal">
+                        <label className="mt-0.5 flex items-center gap-1.5 text-muted-foreground">
+                          <input
+                            type="checkbox"
+                            className="size-3.5 accent-primary"
+                            checked={!!d.asNew}
+                            disabled={pending}
+                            onChange={(e) => {
+                              const next = e.target.checked ? reusedOf.get(key)!.asNew : preview.rows.find((x) => rowKey(x) === key)!;
+                              // A new ticket is ticked when it has an account; back on the other ticket it stays unticked.
+                              patch(key, { asNew: e.target.checked, selected: e.target.checked && !next.needsReview });
+                            }}
+                            data-testid="corrigo-reused-new-ticket"
+                          />
+                          New ticket instead
                         </label>
                       </span>
                     ) : null}

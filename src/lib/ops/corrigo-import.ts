@@ -16,6 +16,7 @@ import {
   corrigoReopens,
   corrigoReviewReason,
   crossCyclePairs,
+  customerFitsHit,
   deskHasWrapped,
   exactMachines,
   indexHits,
@@ -114,8 +115,9 @@ async function loadHits(sql: Awaited<ReturnType<typeof getSql>>): Promise<Corrig
     invoiced: boolean;
     corrigo_id: string | null;
     merged_install_id: number | null;
+    service_location: string | null;
   }>(
-    `select id, wo, status, customer, kind, duplicate_of, done,
+    `select id, wo, status, customer, kind, duplicate_of, done, service_location,
             to_char(completed_at, 'YYYY-MM-DD') as completed_at, ns_so,
             exists (select 1 from ticket_charges c where c.job_id = service_jobs.id) as has_charges,
             ${receivedSql("service_jobs", "service_jobs.kind")},
@@ -133,8 +135,9 @@ async function loadHits(sql: Awaited<ReturnType<typeof getSql>>): Promise<Corrig
     completed_at: string | null;
     received: string | null;
     work_done: string | null;
+    service_location: string | null;
   }>(
-    `select id, wo, status, customer, done, to_char(completed_at, 'YYYY-MM-DD') as completed_at, work_done,
+    `select id, wo, status, customer, done, to_char(completed_at, 'YYYY-MM-DD') as completed_at, work_done, service_location,
             ${receivedSql("pm_jobs", "'pm'")}
        from pm_jobs
       where coalesce(wo, '') <> ''
@@ -205,6 +208,7 @@ async function loadHits(sql: Awaited<ReturnType<typeof getSql>>): Promise<Corrig
       invoiced: !!r.invoiced,
       corrigoId: r.corrigo_id,
       mergedInstallId: r.merged_install_id == null ? null : Number(r.merged_install_id),
+      serviceLocation: r.service_location,
     })),
     ...jobs.flatMap((r) => {
       const t = intoInstall(r);
@@ -239,6 +243,7 @@ async function loadHits(sql: Awaited<ReturnType<typeof getSql>>): Promise<Corrig
       completedAt: r.completed_at,
       received: r.received,
       workDone: r.work_done,
+      serviceLocation: r.service_location,
     })),
     ...installs.map((r) => ({
       board: "install" as const,
@@ -312,7 +317,7 @@ async function findExistingHit(
   fileCustomer?: string | null,
   wrapped?: boolean,
   today?: string,
-  row?: { statusRaw: string | null; completedAt: string | null } | null,
+  row?: { statusRaw: string | null; completedAt: string | null; fileCustomer?: string | null; serviceLocation?: string | null } | null,
 ): Promise<CorrigoHit | null> {
   if (!matchKey) return null;
   const hits = await loadHits(sql);
@@ -321,7 +326,10 @@ async function findExistingHit(
   const group = [
     ...(match.unique ? [match.unique] : []),
     ...match.conflicts,
-  ].filter((h, i, all) => all.findIndex((x) => x.board === h.board && x.id === h.id) === i);
+  ]
+    .filter((h, i, all) => all.findIndex((x) => x.board === h.board && x.id === h.id) === i)
+    // Another customer's ticket with a reused number is another job (12/1), as in the preview.
+    .filter((h) => customerFitsHit(h, { account: fileCustomer, customer: row?.fileCustomer, location: row?.serviceLocation }));
   return pickKeeper(preferFileCustomerInstalls(attachableHits(group, fileCustomer, rolled, today, row), fileCustomer), preferredBoard);
 }
 
@@ -359,10 +367,10 @@ async function loadAccountIndex(sql: Pick<Sql, "query">): Promise<AccountIndex> 
  * row goes on keeps its own name; an update with no exact match keeps its ticket's account unless that is Walk-In.
  */
 export function withAccounts(rows: CorrigoPreviewRow[], records: CorrigoRecord[], idx: AccountIndex): CorrigoPreviewRow[] {
-  const byKey = new Map(records.map((r) => [r.matchKey, r]));
+  const byKey = new Map(records.map((r) => [r.rowKey ?? r.matchKey, r]));
   return rows.map((row) => {
     if (row.action === "skip") return row;
-    const rec = byKey.get(row.matchKey) ?? { customer: row.fileCustomer, serviceLocation: row.serviceLocation ?? null };
+    const rec = byKey.get(row.rowKey ?? row.matchKey) ?? { customer: row.fileCustomer, serviceLocation: row.serviceLocation ?? null };
     const acct = resolveRowAccount(rec, row.existingCustomer, idx);
     // A new install's option names the account the file matched exactly.
     const installOptions = row.installOptions?.map((o) => (o.id == null && !o.newFrom ? { ...o, customer: acct.name } : o)) ?? null;
@@ -413,6 +421,7 @@ function storedWo(current: string | null, wo: string): string {
 const recordInput = z.object({
   rawWo: z.string(),
   matchKey: z.string().regex(/^\d+$/),
+  rowKey: z.string().max(400).optional(),
   canonicalWo: z.string(),
   technician: z.string().nullable(),
   completedAt: z.string().nullable(),
@@ -458,7 +467,9 @@ export async function previewCorrigoRecords(sql: Sql, records: CorrigoRecord[]):
         records.map((rec) => {
           const byId = rec.corrigoId?.trim() ? byCorrigoId.get(rec.corrigoId.trim()) : undefined;
           const match = byId ? { unique: byId, conflicts: [] } : (index.get(rec.matchKey) ?? { unique: null, conflicts: [] });
-          return resolvePreviewRow(rec, match, { wrapped, today, installs, catalog });
+          // The account the row's customer names, so a ticket filed under it is the row's customer's (12/1).
+          const fileAccount = resolveRowAccount(rec, null, accounts).name;
+          return resolvePreviewRow(rec, match, { wrapped, today, installs, catalog, fileAccount, byCorrigoId: !!byId });
         }),
       ),
     ),
@@ -467,6 +478,17 @@ export async function previewCorrigoRecords(sql: Sql, records: CorrigoRecord[]):
   );
   // A pre-install visit's other way (the install ticket) gets its account read the same way.
   for (const r of rows) if (r.preInstall) r.preInstall = { ...r.preInstall, asInstall: withAccounts([r.preInstall.asInstall], records, accounts)[0]! };
+  // So does a reused number's new ticket (12/1).
+  for (const r of rows) if (r.reusedNumber) r.reusedNumber = { ...r.reusedNumber, asNew: withAccounts([r.reusedNumber.asNew], records, accounts)[0]! };
+  // One number for two customers in this file (12/1: WO-1123): when another row claims the ticket as its own
+  // customer's, the row that differs is a new ticket, still unticked.
+  const claimed = new Set(rows.filter((r) => r.action === "update" && r.jobId != null && !r.reusedNumber).map((r) => `${r.board}:${r.jobId}`));
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (!r.reusedNumber || !claimed.has(`${r.board}:${r.jobId}`)) continue;
+    const text = `${r.reusedNumber.note}, and another row of this file is that ticket's own. Left unticked: tick it to add it as a new ticket`;
+    rows[i] = { ...r.reusedNumber.asNew, holdBack: true, descriptionNotes: [...(r.reusedNumber.asNew.descriptionNotes ?? []), { text, warn: true }] };
+  }
   const unmapped = [
     ...new Set(rows.map((r) => r.statusUnmapped).filter((s): s is string => !!s)),
   ];
@@ -499,6 +521,8 @@ const applyRow = z.object({
   wo: z.string(),
   rawWo: z.string().optional(),
   matchKey: z.string().optional(),
+  /** A reused number's new ticket (12/1): written as a new ticket, never put on a ticket with its number. */
+  newTicket: z.boolean().optional(),
   canonicalWo: z.string().optional(),
   matchNote: z.string().nullable().optional(),
   customer: z.string().nullable(),
@@ -689,7 +713,7 @@ export async function applyCorrigoRows(
         jobId = null;
       }
     }
-    if (action === "create" || (action === "update" && !jobId)) {
+    if (!row.newTicket && (action === "create" || (action === "update" && !jobId))) {
       const hit = await findExistingHit(sql, matchKey, board, row.customer, wrapped, row.createdAt || today, row);
       // A pre-install visit never goes on an install, even the one its WO is on (11/14): it's a ticket of its own.
       const visit = !!row.visitFromInstall || row.visitInstallId != null;

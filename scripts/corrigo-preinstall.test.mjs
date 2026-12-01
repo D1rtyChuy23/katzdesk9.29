@@ -307,8 +307,9 @@ test("the preview tags the row, counts it, offers the override, and sends the ro
   assert.match(screen, /data-testid="corrigo-preinstall-override"/);
   assert.match(screen, /Treat as the install ticket/);
   assert.match(screen, /data-testid="corrigo-preinstall-count"/);
-  assert.match(screen, /const base = useMemo\(\(\) => preview\.rows\.map\(\(r\) => \(r\.preInstall && drafts\[rowKey\(r\)\]\?\.asInstall \? r\.preInstall\.asInstall : r\)\), \[preview\.rows, drafts\]\);/);
-  assert.match(screen, /const lean = \{ \.\.\.row, installOptions: null, installState: null, account: null, preInstall: null \};/);
+  // The visit's install row is the row when the override is ticked (a reused number's new ticket is the other swap, 12/1).
+  assert.match(screen, /r\.preInstall && drafts\[rowKey\(r\)\]\?\.asInstall \? r\.preInstall\.asInstall : r\.reusedNumber && drafts\[rowKey\(r\)\]\?\.asNew \? r\.reusedNumber\.asNew : r,/);
+  assert.match(screen, /const lean = \{ \.\.\.row, installOptions: null, installState: null, account: null, preInstall: null, reusedNumber: null \};/);
   const card = src("src/components/desk/install-project-fields.tsx");
   assert.match(card, /data-testid="install-visits"/);
   assert.match(screen, /selected: applicable && !row\.needsReview && !row\.holdBack,/);

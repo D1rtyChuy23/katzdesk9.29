@@ -202,6 +202,8 @@ export type CorrigoBoard = "service" | "tlc" | "pm" | "install";
 export type CorrigoRecord = {
   rawWo: string;
   matchKey: string;
+  /** The ST# with the customer (12/1): one file row per work order, since Corrigo reuses numbers. */
+  rowKey?: string;
   canonicalWo: string;
   technician: string | null;
   completedAt: string | null;
@@ -253,6 +255,8 @@ export type CorrigoHit = {
   corrigoNet?: number | null;
   invoiced?: boolean;
   corrigoId?: string | null;
+  /** Corrigo's Service Location Name the ticket was imported with (service, TLC and PM tickets). */
+  serviceLocation?: string | null;
   /** Installs only: every work order the install carries (the primary included), with Corrigo's status for each. */
   wos?: InstallWo[];
   /**
@@ -290,6 +294,15 @@ export type CorrigoPreviewRow = {
   wo: string;
   rawWo: string;
   matchKey: string;
+  /** The file row's ST# and customer (12/1), unique in the file when Corrigo reuses a number. */
+  rowKey?: string;
+  /**
+   * The row's number is on a ticket of another customer (12/1), and nothing says for sure it's another job: the row
+   * stays on that ticket, unticked, and `asNew` is the row as a new ticket ("New ticket instead").
+   */
+  reusedNumber?: { note: string; asNew: CorrigoPreviewRow } | null;
+  /** Written as a new ticket, never put on a ticket with its number at Confirm (12/1: a reused number). */
+  newTicket?: boolean;
   canonicalWo: string;
   matchNote: string | null;
   customer: string | null;
@@ -913,6 +926,10 @@ export function mapHeaderRow(row: string[]): Partial<Record<CorrigoCol, number>>
   // "Operational Status" wins over a plain "Status" column wherever it sits.
   const op = row.findIndex((c) => normalizeHeader(c) === "operational status");
   if (op >= 0) cols.status = op;
+  // "Total Invoice" is Corrigo's total after the discount (Chuy, 12/1): it wins over the other total names wherever it
+  // sits, so a pre-discount amount column before it is never read as the total.
+  const ti = row.findIndex((c) => normalizeHeader(c) === "total invoice");
+  if (ti >= 0) cols.total = ti;
   return cols;
 }
 
@@ -972,6 +989,8 @@ export function parseCorrigoMatrix(matrix: string[][]): CorrigoParse {
   const missing = NEEDED_COLS.filter((c) => cols[c] == null);
   let skipped = 0;
   const byKey = new Map<string, CorrigoRecord>();
+  // The last customer's row for each ST#, so a line with no customer (cost lines, subtotals) joins its work order.
+  const lastKey = new Map<string, string>();
   for (let i = headerAt + 1; i < matrix.length; i++) {
     const row = matrix[i] ?? [];
     if (row.every((c) => !String(c ?? "").trim())) continue;
@@ -1007,9 +1026,20 @@ export function parseCorrigoMatrix(matrix: string[][]): CorrigoParse {
       corrigoId: cell(row, cols.corrigoId) || null,
       total: total && Number.isFinite(Number(total)) ? Number(total) : null,
     };
-    const prev = byKey.get(matchKey);
-    // Several lines for one ST# (cost lines, subtotals): a later non-blank cell wins; a blank never wipes one.
-    byKey.set(matchKey, prev ? { ...prev, ...withoutBlanks(rec) } : rec);
+    // Corrigo reuses ST# numbers (12/1: WO-1123 for two customers): one row per number and customer.
+    const custKey = normalizeCustomerKey(stripServiceChannelId(rec.customer));
+    const bare = `${matchKey}|`;
+    let key = custKey ? `${matchKey}|${custKey}` : (lastKey.get(matchKey) ?? bare);
+    if (custKey && !lastKey.has(matchKey) && byKey.has(bare) && !byKey.has(key)) {
+      // A line with no customer came first: it is this customer's work order.
+      byKey.set(key, byKey.get(bare)!);
+      byKey.delete(bare);
+    }
+    if (custKey) lastKey.set(matchKey, key);
+    rec.rowKey = key;
+    const prev = byKey.get(key);
+    // Several lines for one work order (cost lines, subtotals): a later non-blank cell wins; a blank never wipes one.
+    byKey.set(key, prev ? { ...prev, ...withoutBlanks(rec), rowKey: key } : rec);
   }
   return { skipped, records: [...byKey.values()], columns, missing };
 }
@@ -1470,6 +1500,10 @@ export const PRE_INSTALL_LABEL = "Pre-install visit, install status unchanged";
 type RowOpts = {
   wrapped?: boolean;
   today?: string;
+  /** The account the row's customer names (exact or clean-list), so a ticket filed under it still matches (12/1). */
+  fileAccount?: string | null;
+  /** Found by Corrigo's own work order id: the same job whatever the customer. */
+  byCorrigoId?: boolean;
   /** Open installs (WOs or not), and the equipment catalog, for an install row no WO matches. */
   installs?: OpenInstall[];
   catalog?: string[];
@@ -1485,6 +1519,39 @@ export function resolvePreviewRow(
   rec: CorrigoRecord,
   match: { unique: CorrigoHit | null; conflicts: CorrigoHit[] },
   opts: RowOpts = {},
+): CorrigoPreviewRow {
+  const row = previewRowFor(rec, match, opts);
+  const ticketBoard = row.board === "service" || row.board === "tlc" || row.board === "pm";
+  if (row.action !== "update" || !ticketBoard || opts.byCorrigoId || !customerDiffers(row.existingCustomer, { account: opts.fileAccount, customer: rec.customer })) {
+    return row;
+  }
+  return differentCustomerRow(row, rec, previewRowFor(rec, { unique: null, conflicts: [] }, opts));
+}
+
+/** A row whose customer differs from its ticket's (12/1): on that ticket but unticked, with the new ticket it could be. */
+export function differentCustomerRow(row: CorrigoPreviewRow, rec: Pick<CorrigoRecord, "customer" | "canonicalWo">, fresh: CorrigoPreviewRow): CorrigoPreviewRow {
+  const who = `${row.existingCustomer}'s ${row.board === "tlc" ? "TLC" : row.board === "pm" ? "PM" : "ticket"} #${row.jobId}`;
+  const note = `${rec.canonicalWo} is ${who}, but this row is ${rec.customer || "no customer"}`;
+  const text = `${note}. Left unticked: tick it only if it's the same job (the ticket moves to this row's customer), or pick New ticket instead`;
+  const asNew: CorrigoPreviewRow = {
+    ...fresh,
+    newTicket: true,
+    conflictIds: null,
+    matchNote: [fresh.matchNote, `New ticket: ${rec.canonicalWo} stays ${who}`].filter(Boolean).join(" · "),
+  };
+  return {
+    ...row,
+    holdBack: true,
+    matchNote: [row.matchNote, note].filter(Boolean).join(" · "),
+    descriptionNotes: [...(row.descriptionNotes ?? []), { text, warn: true }],
+    reusedNumber: { note, asNew },
+  };
+}
+
+function previewRowFor(
+  rec: CorrigoRecord,
+  match: { unique: CorrigoHit | null; conflicts: CorrigoHit[] },
+  opts: RowOpts,
 ): CorrigoPreviewRow {
   let row = resolveRow(rec, match, opts, false);
   if (row.action === "skip") return row;
@@ -1606,13 +1673,19 @@ function resolveRow(
   const wrapped = !!opts.wrapped;
   // The run of WO numbers is judged from Corrigo's created date when the report has one, else from today.
   const today = rec.createdAt || opts.today;
-  const group = [
+  const numbered = [
     ...(match.unique ? [match.unique] : []),
     ...match.conflicts,
   ]
     .filter((h, i, all) => all.findIndex((x) => x.board === h.board && x.id === h.id) === i)
     // A visit never goes on an install, even one its WO is on.
     .filter((h) => !asVisit || h.board !== "install");
+  // Corrigo reuses ST# numbers (12/1): another customer's ticket with this number is another job. The row neither
+  // updates it nor counts it as a copy to merge.
+  const otherCustomers = opts.byCorrigoId
+    ? []
+    : numbered.filter((h) => !customerFitsHit(h, { account: opts.fileAccount, customer: rec.customer, location: rec.serviceLocation }));
+  const group = numbered.filter((h) => !otherCustomers.includes(h));
   const route = asVisit ? { board: "service" as CorrigoBoard, note: null } : byWords ? { board: "install" as CorrigoBoard, note: null } : hintedBoard(rec);
   const hinted = route.board;
   const live = group.filter((h) => !h.duplicateOf);
@@ -1663,6 +1736,7 @@ function resolveRow(
     wo: rec.canonicalWo,
     rawWo: rec.rawWo,
     matchKey: rec.matchKey,
+    rowKey: rec.rowKey,
     canonicalWo: rec.canonicalWo,
     matchNote:
       [
@@ -1748,7 +1822,56 @@ function resolveRow(
     ...descriptionFields(rec, existing, board),
   };
   // An install's other work orders decide what this one does to its status.
-  return settleInstallRows([row])[0]!;
+  return reusedNumber(settleInstallRows([row])[0]!, otherCustomers);
+}
+
+/**
+ * A row whose number is on another customer's ticket (12/1): said on the row. With no ticket of its own customer it
+ * starts unticked, so a reused number never becomes a new ticket, or lands on the wrong one, without a look.
+ */
+function reusedNumber(row: CorrigoPreviewRow, others: CorrigoHit[]): CorrigoPreviewRow {
+  if (!others.length) return row;
+  const named = others.map((h) => `${h.customer || "no customer"}'s ${h.board === "tlc" ? "TLC" : h.board === "pm" ? "PM" : "ticket"} #${h.id}`);
+  const head = `${row.canonicalWo} is also ${named.join(", ")}, at another Corrigo service location: not matched`;
+  const matchNote = [row.matchNote, head].filter(Boolean).join(" · ");
+  if (row.action === "update") return { ...row, matchNote };
+  const text = `${head}. Left unticked: tick it to add it as a new ticket`;
+  return { ...row, matchNote, holdBack: true, newTicket: true, descriptionNotes: [...(row.descriptionNotes ?? []), { text, warn: true }] };
+}
+
+/**
+ * Whether a row may go on this ticket by its ST# (Chuy, 12/1). Corrigo reuses numbers; the sure sign of another job is
+ * Corrigo's Service Location: when the row and a service, TLC or PM ticket both have one and they differ (a chain's
+ * other store, or another customer), the ticket is another job and the row never goes on it. A different customer alone
+ * isn't sure (an update moves a ticket to the exact account Corrigo names, 10/28): see customerDiffers. Installs keep
+ * their own rules.
+ */
+export function customerFitsHit(
+  hit: Pick<CorrigoHit, "board" | "customer" | "serviceLocation">,
+  file: { account?: string | null; customer?: string | null; location?: string | null },
+): boolean {
+  if (hit.board === "install") return true;
+  const key = (v: string | null | undefined) => normalizeCustomerKey(stripServiceChannelId(v));
+  const fileLoc = key(file.location);
+  const hitLoc = key(hit.serviceLocation);
+  return !(fileLoc && hitLoc && fileLoc !== hitLoc);
+}
+
+/**
+ * The row names another customer than its ticket's (12/1): its name is a live account (exactly, or by its clean-list
+ * name) that isn't the ticket's, and neither the account nor the name as written reads as the ticket's customer, even
+ * loosely ("Café Alpha LLC" is Cafe Alpha). Blank and Walk-In names never differ. Such a row starts unticked.
+ */
+export function customerDiffers(
+  ticketCustomer: string | null | undefined,
+  file: { account?: string | null; customer?: string | null },
+): boolean {
+  const account = String(file.account ?? "").trim();
+  const ticket = String(ticketCustomer ?? "").trim();
+  if (!account || !ticket || isWalkIn(account) || isWalkIn(ticket)) return false;
+  const written = stripServiceChannelId(file.customer);
+  const same = (n: string) => !!n.trim() && (customersCompatible(ticket, n) || customersLooselyMatch(ticket, n));
+  return !same(account) && !same(written);
 }
 
 const sameText = (a: string | null | undefined, b: string | null | undefined) =>
