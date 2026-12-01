@@ -309,13 +309,19 @@ function ModelsSection() {
     <section className="max-w-2xl" data-testid="inventory-models">
       <h2 className="text-lg font-medium">Warehouse models → NetSuite items</h2>
       <p className="text-sm text-muted-foreground">Warehouse machines are kept by model. Tie each model to its item once; a model with no item isn't totalled.</p>
-      {needs.length ? <p className="mt-2 text-sm font-medium text-amber-700">Needs an item: {needs.length}</p> : null}
-      <ul className="mt-2 divide-y rounded-md border">
-        {rows.map((r) => (
-          <ModelRowView key={r.model} row={r} busy={set.isPending} onSet={(billingItemId) => set.mutate({ model: r.model, billingItemId })} />
-        ))}
-        {q.isSuccess && !rows.length ? <li className="px-3 py-2 text-sm text-muted-foreground">No warehouse machines.</li> : null}
-      </ul>
+      {/* Folded: about 90 models would push the rest of the page down (12/1). */}
+      <details className="mt-2 rounded-md border" open={rows.length > 0 && rows.length <= 8}>
+        <summary className="cursor-pointer px-3 py-2 text-sm">
+          {needs.length ? <span className="font-medium text-amber-700">Needs an item: {needs.length}</span> : <span>Every model has an item</span>}
+          <span className="text-muted-foreground"> · {rows.length} models</span>
+        </summary>
+        <ul className="divide-y border-t">
+          {rows.map((r) => (
+            <ModelRowView key={r.model} row={r} busy={set.isPending} onSet={(billingItemId) => set.mutate({ model: r.model, billingItemId })} />
+          ))}
+          {q.isSuccess && !rows.length ? <li className="px-3 py-2 text-sm text-muted-foreground">No warehouse machines.</li> : null}
+        </ul>
+      </details>
     </section>
   );
 }

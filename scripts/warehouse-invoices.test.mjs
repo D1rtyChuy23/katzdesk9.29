@@ -759,7 +759,8 @@ test("the screens: Warehouse's menu adds Rebuilds and Parts, not Invoices; the w
   const ok = menu.match(/export const WAREHOUSE_PAGES: readonly MenuTo\[\] = \[([^\]]*)\]/);
   assert.ok(ok, "WAREHOUSE_PAGES");
   // Assets joined 11/12 (Chuy): Warehouse sees its Assets → Warehouse section, not In the Field. No Invoices.
-  assert.deepEqual(ok[1].split(",").map((s) => s.trim().replace(/"/g, "")).sort(), ["/assets", "/library", "/locations", "/modules", "/parts", "/rebuilds", "/warehouse"]);
+  // The year-end Inventory Count joined 12/1: Warehouse counts the barns.
+  assert.deepEqual(ok[1].split(",").map((s) => s.trim().replace(/"/g, "")).sort(), ["/assets", "/inventory", "/library", "/locations", "/modules", "/parts", "/rebuilds", "/warehouse"]);
   assert.match(shell, /const allowed = WAREHOUSE_PAGES\.some\(\(p\) => pathname === p \|\| pathname\.startsWith\(`\$\{p\}\/`\)\);/, "the redirect uses the same list");
 
   const win = readFileSync(new URL("../src/components/desk/invoice-window.tsx", import.meta.url), "utf8");

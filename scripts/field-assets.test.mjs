@@ -131,7 +131,8 @@ test("the side menu has Assets → Equipment; the Warehouse role reaches it too 
   const menu = src("src/lib/ops/side-menu.ts");
   assert.ok(menu.includes('{ to: "/assets", label: "Equipment" }'));
   assert.ok(shell.includes('"/assets": Container,'));
-  assert.ok(menu.includes('export const WAREHOUSE_PAGES: readonly MenuTo[] = ["/assets", "/warehouse", "/locations", "/modules", "/rebuilds", "/parts", "/library"];'));
+  // The Inventory Count joined the Warehouse role's pages on 12/1.
+  assert.ok(menu.includes('export const WAREHOUSE_PAGES: readonly MenuTo[] = ["/assets", "/warehouse", "/locations", "/modules", "/rebuilds", "/parts", "/inventory", "/library"];'));
   assert.match(src("src/routeTree.gen.ts"), /'\/assets': typeof AppAssetsRoute/);
   const page = src("src/routes/_app/assets.tsx");
   assert.match(page, /listFieldAssets\(\)/);
