@@ -144,22 +144,42 @@ export const CLOSED_MESSAGE = "This count is closed";
 export const SAVE_LABELS = { saving: "Saving…", saved: "Saved", failed: "Not saved — tap to retry" } as const;
 
 /**
- * One line's save state on a phone. A weak barn signal must never leave a line reading "Saved" when it isn't: only a
- * line being sent can become saved or failed, and a failure keeps the typed number for the retry.
+ * One line's save state on a phone. A weak barn signal must never leave a line reading "Saved" when it isn't:
+ * - each send has a number, and only the answer to the latest send can mark the line saved or failed;
+ * - a box nobody typed in follows the server (another counter's number shows), and only a typed box sends, so tapping
+ *   through a stale box never writes over someone else's count;
+ * - a failure keeps the typed number, still to be sent.
  */
 export type SaveStatus = "idle" | "saving" | "saved" | "failed";
-export type SaveState = { value: string; status: SaveStatus };
-export function lineSaveState(prev: SaveState, ev: { type: "typed" | "sent" | "saved" | "failed"; value?: string }): SaveState {
+export type SaveState = { value: string; status: SaveStatus; dirty: boolean; seq: number };
+export type SaveEvent =
+  | { type: "typed"; value: string }
+  | { type: "sent"; seq: number }
+  | { type: "saved"; seq: number }
+  | { type: "failed"; seq: number }
+  | { type: "synced"; value: string };
+
+export const freshSaveState = (qty: number | null): SaveState => ({ value: qty == null ? "" : String(qty), status: "idle", dirty: false, seq: 0 });
+
+export function lineSaveState(prev: SaveState, ev: SaveEvent): SaveState {
   switch (ev.type) {
     case "typed":
-      return { value: ev.value ?? "", status: "idle" };
+      return { ...prev, value: ev.value, status: "idle", dirty: true };
     case "sent":
-      return { ...prev, status: "saving" };
+      return { ...prev, status: "saving", seq: ev.seq };
     case "saved":
-      return prev.status === "saving" ? { ...prev, status: "saved" } : prev;
+      return ev.seq === prev.seq && prev.status === "saving" ? { ...prev, status: "saved", dirty: false } : prev;
     case "failed":
-      return prev.status === "saving" ? { ...prev, status: "failed" } : prev;
+      return ev.seq === prev.seq && prev.status === "saving" ? { ...prev, status: "failed", dirty: true } : prev;
+    case "synced":
+      return prev.dirty || prev.status === "saving" ? prev : { ...prev, value: ev.value };
   }
+}
+
+/** Whether a box's number goes to the server: only what someone typed, and only when it differs (or failed before). */
+export function shouldSend(state: SaveState, qty: number | null, currentQty: number | null): boolean {
+  if (!state.dirty) return false;
+  return qty !== currentQty || state.status === "failed";
 }
 
 export function saveLabel(status: SaveStatus): string | null {

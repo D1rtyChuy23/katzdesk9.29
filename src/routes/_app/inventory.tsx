@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { SheetPlan } from "@/lib/ops/inventory";
+import { SITE_LABEL } from "@/lib/ops/warehouse";
 import { bookTabs, parseStockWorkbook, type SeedProblem, type SeedRow } from "@/lib/ops/inventory-seed";
 import { getInventory, searchInventoryItems, setInventoryLocations, startInventoryCount, type InventoryState, type SheetSummary } from "@/lib/ops/inventory-api";
 import { getInventoryModels, setInventoryModel, type ModelRow } from "@/lib/ops/inventory-models";
@@ -38,7 +39,11 @@ function Page() {
       ) : s.count?.status === "open" ? (
         <OpenCount state={s} />
       ) : s.canAdmin ? (
-        <StartCount state={s} />
+        <div className="mt-6 grid gap-8">
+          {/* Tie models first, so the parts room starts without the items counted on the equipment sheets (12/1). */}
+          <ModelsSection />
+          <StartCount state={s} />
+        </div>
       ) : (
         <p className="mt-6 text-sm text-muted-foreground">No count is open.</p>
       )}
@@ -61,7 +66,7 @@ function StartCount({ state }: { state: InventoryState }) {
   });
   const set = (i: number, patch: Partial<SheetPlan>) => setPlans((ps) => ps.map((p, j) => (j === i ? { ...p, ...patch } : p)));
   return (
-    <section className="mt-6 max-w-2xl rounded-md border p-4" data-testid="inventory-start">
+    <section className="max-w-2xl rounded-md border p-4" data-testid="inventory-start">
       <h2 className="text-lg font-medium">Start a count</h2>
       {state.count ? <p className="text-sm text-muted-foreground">Last count: {state.count.name}, closed {when(state.count.closedAt)}.</p> : null}
       <label className="mt-3 block text-sm font-medium">
@@ -85,10 +90,86 @@ function StartCount({ state }: { state: InventoryState }) {
           </li>
         ))}
       </ul>
+      <AddSheet locations={state.settings.locations} onAdd={(p) => setPlans((ps) => [...ps, p])} />
       <Button type="button" className="mt-4" disabled={start.isPending} onClick={() => start.mutate()}>
         <ClipboardList className="size-4" /> Start the count
       </Button>
     </section>
+  );
+}
+
+/** One more place to count: a parts room, a tech's vehicle, or a warehouse site's machines (12/1). */
+function AddSheet({ locations, onAdd }: { locations: string[]; onAdd: (p: SheetPlan) => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<SheetPlan["kind"]>("parts");
+  const [location, setLocation] = useState(locations[0] ?? "");
+  const [site, setSite] = useState("barn-back");
+  const [tech, setTech] = useState("");
+  if (!open) {
+    return (
+      <button type="button" className="mt-3 block text-sm underline underline-offset-2" onClick={() => setOpen(true)}>
+        Add a sheet
+      </button>
+    );
+  }
+  const ready = name.trim() && (kind !== "vehicle" || tech.trim());
+  return (
+    <div className="mt-3 grid gap-2 rounded-md border p-3 text-sm sm:grid-cols-2">
+      <p className="font-medium sm:col-span-2">Add a sheet</p>
+      <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (e.g. Dallas parts shelf)" aria-label="Sheet name" />
+      <select className="h-9 rounded-md border bg-background px-2" value={kind} onChange={(e) => setKind(e.target.value as SheetPlan["kind"])} aria-label="What it counts">
+        <option value="parts">Parts (by item)</option>
+        <option value="vehicle">A tech's vehicle</option>
+        <option value="equipment">A site's machines</option>
+      </select>
+      <select className="h-9 rounded-md border bg-background px-2" value={location} onChange={(e) => setLocation(e.target.value)} aria-label="Location">
+        {locations.map((l) => (
+          <option key={l}>{l}</option>
+        ))}
+      </select>
+      {kind === "equipment" ? (
+        <select className="h-9 rounded-md border bg-background px-2" value={site} onChange={(e) => setSite(e.target.value)} aria-label="Site">
+          {Object.entries(SITE_LABEL)
+            .filter(([k]) => !["field", "sold", "account", "removed"].includes(k))
+            .map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+        </select>
+      ) : kind === "vehicle" ? (
+        <Input value={tech} onChange={(e) => setTech(e.target.value)} placeholder="Tech's name, as on the roster" aria-label="Tech" />
+      ) : (
+        <span />
+      )}
+      <div className="flex gap-2 sm:col-span-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={!ready}
+          onClick={() => {
+            onAdd({
+              name: name.trim(),
+              kind,
+              location,
+              mode: kind === "equipment" ? "list" : "item",
+              site: kind === "equipment" ? site : null,
+              tech: kind === "vehicle" ? tech.trim() : null,
+              include: true,
+            });
+            setOpen(false);
+            setName("");
+            setTech("");
+          }}
+        >
+          Add
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+    </div>
   );
 }
 

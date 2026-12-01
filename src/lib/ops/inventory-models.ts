@@ -108,6 +108,14 @@ export async function setModelItem(sql: Sql, userId: string, input: { model: str
      on conflict ((lower(btrim(model)))) do update set billing_item_id = excluded.billing_item_id, set_by = excluded.set_by, set_at = now()`,
     [model, input.billingItemId, actor],
   );
+  // The item is now counted on the equipment sheets: its untouched parts-room lines on an open count come off, so it
+  // can't be counted twice. A line someone counted stays (and the export flags it).
+  await sql.query(
+    `delete from inventory_lines l using inventory_sheets s, inventory_counts c
+      where l.sheet_id = s.id and s.kind = 'parts' and c.id = s.count_id and c.status = 'open'
+        and l.billing_item_id = $1 and l.asset_id is null and l.qty is null and l.state is null`,
+    [input.billingItemId],
+  );
 }
 
 /** Model (lower case, trimmed) → item id. */

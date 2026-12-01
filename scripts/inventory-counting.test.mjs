@@ -208,3 +208,72 @@ test("nothing outside the count changes", async () => {
     await db.pg.close();
   }
 });
+
+test("a list sheet takes machines only; a by-item sheet takes no found machine (review, 12/1)", async () => {
+  const db = await inventoryDb();
+  try {
+    const gasket = await db.part("ZZP-GASKET");
+    await db.machine("ZZ Brewer", "barn-back");
+    await db.query("insert into directory_equipment (name) values ('ZZ Brewer')");
+    const { id } = await started(db);
+    const barn = id("Barn · back rack");
+    await assert.rejects(A.addItemLine(db.sql, "u-wh", { sheetId: barn, billingItemId: gasket }), /counts KatzDesk's machine list/);
+    await assert.rejects(A.addFreeLine(db.sql, "u-wh", { sheetId: barn, description: "Odd", partNumber: null, qty: 1 }), /counts KatzDesk's machine list/);
+    await A.clearSheet(db.sql, "u-boss", { sheetId: barn });
+    await A.setSheetMode(db.sql, "u-boss", { sheetId: barn, mode: "item" });
+    await assert.rejects(A.addFoundMachine(db.sql, "u-wh", { sheetId: barn, model: "ZZ Brewer", serial: null, spot: null, note: null }), /counted by item/);
+    await A.addItemLine(db.sql, "u-wh", { sheetId: barn, billingItemId: gasket });
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("lines added by mistake can be removed; starting lines can't; adds keep a first history row (review, 12/1)", async () => {
+  const db = await inventoryDb();
+  try {
+    await db.part("ZZP-A11", { rack: "A", shelf: "1", bin: "1" });
+    await db.query("insert into directory_equipment (name) values ('ZZ Brewer')");
+    await db.machine("ZZ Brewer", "barn-back");
+    const { id } = await started(db);
+    const van = id("Ryan Gloria's vehicle");
+    const free = await A.addFreeLine(db.sql, "u-ryan", { sheetId: van, description: "Mystery gasket", partNumber: null, qty: 2 });
+    const twice = await A.addFreeLine(db.sql, "u-ryan", { sheetId: van, description: "Mystery gasket", partNumber: null, qty: 2 });
+    assert.deepEqual((await db.query("select new_qty, by from inventory_line_history where line_id = $1", [free.id])), [{ new_qty: 2, by: "ryan" }]);
+    await A.removeAddedLine(db.sql, "u-ryan", { lineId: twice.id });
+    assert.equal((await A.loadSheet(db.sql, van)).lines.length, 1);
+    const found = await A.addFoundMachine(db.sql, "u-wh", { sheetId: id("Barn · back rack"), model: "ZZ Brewer", serial: "SN-9", spot: null, note: null });
+    await A.removeAddedLine(db.sql, "u-wh", { lineId: found.id });
+    const room = (await A.loadSheet(db.sql, id("Houston parts room"))).lines[0];
+    await assert.rejects(A.removeAddedLine(db.sql, "u-ryan", { lineId: room.id }), /Only a line added during the count can be removed/);
+    await assert.rejects(A.removeAddedLine(db.sql, "u-sales", { lineId: free.id }), /Only Admin, Service and Warehouse/);
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("a warehouse unit deleted after the start keeps its model and serial on the line (review, 12/1)", async () => {
+  const db = await inventoryDb();
+  try {
+    const unit = await db.machine("ZZ Brewer", "barn-back", "ready", { serial: "SN-77" });
+    const { id } = await started(db);
+    await db.query("delete from assets where id = $1", [unit]);
+    const [line] = (await A.loadSheet(db.sql, id("Barn · back rack"))).lines;
+    assert.deepEqual([line.kind, line.description, line.asset.model, line.asset.serial], ["machine", "ZZ Brewer", "ZZ Brewer", "SN-77"]);
+    assert.equal((await A.saveLine(db.sql, "u-wh", { lineId: line.id, state: "missing", seenAt: null })).line.qty, 0);
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("two sheets for one tech are refused by name, not as an open count (review, 12/1)", async () => {
+  const db = await inventoryDb();
+  try {
+    await db.part("ZZP-VAN");
+    await db.ticketWithPart("Ryan Gloria", "ZZP-VAN", 5);
+    const plans = (await A.loadInventoryState(db.sql, "u-boss")).plans;
+    const ryan = plans.find((p) => p.tech === "Ryan Gloria");
+    await assert.rejects(A.startCount(db.sql, "u-boss", { name: "2026 Year-End", sheets: [...plans, { ...ryan, name: "Ryan again" }] }), /Two sheets for Ryan Gloria/);
+  } finally {
+    await db.pg.close();
+  }
+});

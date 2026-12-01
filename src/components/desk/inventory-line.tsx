@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
-import { lineSaveState, parseCount, saveLabel, type SaveState } from "@/lib/ops/inventory";
+import { freshSaveState, lineSaveState, parseCount, saveLabel, shouldSend, type SaveState } from "@/lib/ops/inventory";
 import type { LineView } from "@/lib/ops/inventory-api";
 
 export type SaveAnswer = { line: LineView; alsoCounted: { by: string; from: number | null; to: number | null } | null };
@@ -19,6 +19,7 @@ export function InventoryLine({
   partsRoom,
   onSave,
   onSaved,
+  onRemove,
   onNext,
   inputRef,
 }: {
@@ -27,35 +28,53 @@ export function InventoryLine({
   partsRoom: boolean;
   onSave: SaveLine;
   onSaved?: (line: LineView) => void;
+  onRemove?: (lineId: number) => Promise<void>;
   onNext?: () => void;
   inputRef?: (el: HTMLInputElement | null) => void;
 }) {
   const [current, setCurrent] = useState(line);
-  const [save, setSave] = useState<SaveState>({ value: line.qty == null ? "" : String(line.qty), status: "idle" });
+  const [save, setSave] = useState<SaveState>(() => freshSaveState(line.qty));
   const [bad, setBad] = useState(false);
   const [also, setAlso] = useState<SaveAnswer["alsoCounted"]>(null);
-  const sending = useRef(false);
-  // The number on its way to the server: Enter and then the box losing focus send it once, not twice.
-  const pending = useRef<number | null | undefined>(undefined);
-  useEffect(() => setCurrent(line), [line]);
+  // Sends go one at a time per line, in order, so the server ends on the last number typed; each has a number so only
+  // the latest answer can say "Saved" (review, 12/1).
+  const seq = useRef(0);
+  const busy = useRef(false);
+  const queued = useRef<{ qty?: number | null; state?: "there" | "missing" } | null>(null);
+  const seen = useRef<string | null>(line.countedAt);
+  useEffect(() => {
+    // The sheet was read again: a box nobody is typing in shows the server's number (another counter's count).
+    setCurrent(line);
+    seen.current = line.countedAt;
+    setSave((s) => lineSaveState(s, { type: "synced", value: line.qty == null ? "" : String(line.qty) }));
+  }, [line]);
 
   async function send(payload: { qty?: number | null; state?: "there" | "missing" }) {
     if (closed) return;
-    sending.current = true;
-    pending.current = payload.qty;
-    setSave((s) => lineSaveState(s, { type: "sent" }));
-    try {
-      const r = await onSave({ lineId: current.id, ...payload, seenAt: current.countedAt });
-      setCurrent(r.line);
-      setAlso(r.alsoCounted);
-      setSave((s) => lineSaveState(s, { type: "saved" }));
-      onSaved?.(r.line);
-    } catch {
-      setSave((s) => lineSaveState(s, { type: "failed" }));
-    } finally {
-      sending.current = false;
-      pending.current = undefined;
+    if (busy.current) {
+      queued.current = payload;
+      setSave((s) => lineSaveState(s, { type: "sent", seq: ++seq.current }));
+      return;
     }
+    busy.current = true;
+    let next: typeof payload | null = payload;
+    while (next) {
+      const mine = queued.current ? seq.current : ++seq.current;
+      queued.current = null;
+      setSave((s) => lineSaveState(s, { type: "sent", seq: mine }));
+      try {
+        const r = await onSave({ lineId: current.id, ...next, seenAt: seen.current });
+        seen.current = r.line.countedAt;
+        setCurrent(r.line);
+        setAlso(r.alsoCounted);
+        setSave((s) => lineSaveState(s, { type: "saved", seq: mine }));
+        onSaved?.(r.line);
+      } catch {
+        setSave((s) => lineSaveState(s, { type: "failed", seq: mine }));
+      }
+      next = queued.current;
+    }
+    busy.current = false;
   }
 
   function commit() {
@@ -65,8 +84,7 @@ export function InventoryLine({
       return;
     }
     setBad(false);
-    if (sending.current && pending.current === parsed.qty) return;
-    if (parsed.qty === current.qty && save.status !== "failed") return;
+    if (!shouldSend(save, parsed.qty, current.qty)) return;
     void send({ qty: parsed.qty });
   }
 
@@ -103,7 +121,7 @@ export function InventoryLine({
               <button
                 key={st}
                 type="button"
-                disabled={closed}
+                disabled={closed || save.status === "saving"}
                 aria-pressed={current.state === st}
                 onClick={() => {
                   setSave((s) => lineSaveState(s, { type: "typed", value: st }));
@@ -154,6 +172,11 @@ export function InventoryLine({
           <span className="text-amber-700 dark:text-amber-400">
             {also.by} also counted this: {shown(also.from)} → {shown(also.to)}
           </span>
+        ) : null}
+        {current.added && onRemove && !closed ? (
+          <button type="button" className="text-muted-foreground underline underline-offset-2" onClick={() => void onRemove(current.id)}>
+            Remove
+          </button>
         ) : null}
         {label ? (
           save.status === "failed" ? (

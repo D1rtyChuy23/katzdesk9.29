@@ -171,11 +171,16 @@ export async function loadInventoryState(sql: Sql, userId: string): Promise<Inve
 /** Parts each tech put on a desk ticket in the last 12 months: a vehicle sheet's backup starting list. */
 async function historyParts(sql: Sql): Promise<{ tech: string; partId: number }[]> {
   const rows = await sql.query<{ technician: string; part_id: number }>(
-    `select distinct j.technician, f.id as part_id
+    `with keys as (
+       select lower(btrim(item)) as k, coalesce(merged_into, id) as part_id from billing_items
+       union
+       select lower(btrim(sku)), coalesce(merged_into, id) from billing_items
+     )
+     select distinct j.technician, f.id as part_id
        from ticket_charges c
        join service_jobs j on j.id = c.job_id
-       join billing_items b on lower(btrim(b.item)) = lower(btrim(c.item)) or lower(btrim(b.sku)) = lower(btrim(c.item))
-       join billing_items f on f.id = coalesce(b.merged_into, b.id)
+       join keys on keys.k = lower(btrim(c.item))
+       join billing_items f on f.id = keys.part_id
       where c.kind = 'part' and coalesce(j.status, '') <> 'Cancelled' and j.duplicate_of is null
         and coalesce(j.completed_at, j.received) >= current_date - 365
         and coalesce(btrim(j.technician), '') <> ''
@@ -214,6 +219,10 @@ export async function startCount(sql: Sql, userId: string, input: z.input<typeof
     if (s.kind === "equipment" && !s.site) throw new Error(`Pick a site for ${s.name}.`);
     if (s.kind === "vehicle" && !s.tech) throw new Error(`Pick a tech for ${s.name}.`);
   }
+  for (const [i, s] of sheets.entries()) {
+    const twin = sheets.find((t, j) => j < i && t.kind === s.kind && ((s.kind === "vehicle" && sameTech(t.tech, s.tech)) || (s.kind === "equipment" && t.site === s.site)));
+    if (twin) throw new Error(`Two sheets for ${s.kind === "vehicle" ? s.tech : s.name}: keep one.`);
+  }
   const open = (await sql.query<{ name: string }>("select name from inventory_counts where status = 'open' limit 1"))[0];
   if (open) throw new Error(`A count is already open: ${open.name}`);
   const actor = await actorName(sql, userId);
@@ -243,8 +252,8 @@ export async function startCount(sql: Sql, userId: string, input: z.input<typeof
          returning 1
        ),
        machines as (
-         insert into inventory_lines (sheet_id, asset_id, record_qty, source)
-         select s.id, a.id, a.qty, 'start'
+         insert into inventory_lines (sheet_id, asset_id, record_qty, machine_model, machine_serial, source)
+         select s.id, a.id, a.qty, a.model, a.serial, 'start'
            from s join assets a on s.kind = 'equipment' and s.mode = 'list' and a.site = s.site
           where a.status = any($5::text[])
          returning 1
@@ -260,7 +269,7 @@ export async function startCount(sql: Sql, userId: string, input: z.input<typeof
     );
     return { countId: Number(rows[0]!.id) };
   } catch (e) {
-    if (/inventory_counts_one_open|duplicate key/i.test(String((e as Error)?.message ?? e))) {
+    if (/inventory_counts_one_open/i.test(String((e as Error)?.message ?? e))) {
       const now = (await sql.query<{ name: string }>("select name from inventory_counts where status = 'open' limit 1"))[0];
       throw new Error(`A count is already open: ${now?.name ?? name}`);
     }
@@ -308,11 +317,13 @@ export type LineView = {
   countedBy: string | null;
   countedAt: string | null;
   machineItem: boolean;
+  /** Added during the count (search, not on the list, found here): it can be removed again. */
+  added: boolean;
 };
 
 const LINE_SELECT = `
   select l.id, l.billing_item_id, l.asset_id, l.free_description, l.free_part_number, l.found_model, l.found_serial,
-         l.found_spot, l.qty, l.state, l.record_qty, l.counted_by, l.counted_at::text as counted_at,
+         l.found_spot, l.qty, l.state, l.record_qty, l.machine_model, l.machine_serial, l.counted_by, l.counted_at::text as counted_at, l.source,
          b.sku, b.item, b.description as item_description, b.bin_rack, b.bin_shelf, b.bin_bin,
          (l.billing_item_id is not null and l.billing_item_id in (${MACHINE_ITEM_IDS_SQL})) as machine_item,
          a.model, a.serial, a.pallet, a.level, a.line_no, a.sold_to, a.customer_owned, a.customer_owned_id,
@@ -334,7 +345,9 @@ function spotText(r: Record<string, unknown>): string | null {
 function toLine(r: Record<string, unknown>): LineView {
   const recordQty = r.record_qty == null ? 1 : Number(r.record_qty);
   const isFound = r.state === "found";
-  const kind: LineView["kind"] = r.asset_id != null ? (recordQty > 1 ? "bulk" : "machine") : isFound ? "found" : r.billing_item_id != null ? "item" : "free";
+  // A machine line keeps its model and serial from the start, so a unit deleted later still reads right (12/1).
+  const isMachine = !isFound && (r.asset_id != null || text(r.machine_model) != null);
+  const kind: LineView["kind"] = isFound ? "found" : isMachine ? (recordQty > 1 ? "bulk" : "machine") : r.billing_item_id != null ? "item" : "free";
   const bin = r.billing_item_id != null ? binText({ rack: text(r.bin_rack), shelf: text(r.bin_shelf), bin: text(r.bin_bin) }) : null;
   return {
     id: Number(r.id),
@@ -348,13 +361,13 @@ function toLine(r: Record<string, unknown>): LineView {
           ? (text(r.free_description) ?? "")
           : kind === "found"
             ? (text(r.found_model) ?? "")
-            : (text(r.model) ?? ""),
+            : (text(r.model) ?? text(r.machine_model) ?? ""),
     bin,
     asset:
-      r.asset_id != null
+      isMachine
         ? {
-            model: String(r.model ?? ""),
-            serial: text(r.serial),
+            model: text(r.model) ?? text(r.machine_model) ?? "",
+            serial: text(r.serial) ?? text(r.machine_serial),
             spot: spotText(r),
             stockClass: machineStockClass({
               sold_to: (r.sold_to as string | null) ?? null,
@@ -373,6 +386,7 @@ function toLine(r: Record<string, unknown>): LineView {
     countedBy: text(r.counted_by),
     countedAt: (r.counted_at as string | null) ?? null,
     machineItem: !!r.machine_item,
+    added: r.source === "added" || r.source === "free" || r.source === "found",
   };
 }
 
@@ -381,7 +395,7 @@ function sortLines(lines: (LineView & { _bin: { rack: string | null; shelf: stri
   const rank = (l: LineView) => (l.kind === "free" || l.kind === "found" ? 1 : 0);
   return lines.sort((a, b) => {
     if (rank(a) !== rank(b)) return rank(a) - rank(b);
-    if (a.asset && b.asset && a.kind !== "found" && b.kind !== "found") {
+    if ((a.kind === "machine" || a.kind === "bulk") && (b.kind === "machine" || b.kind === "bulk")) {
       for (let i = 0; i < a._slot.length; i++) {
         const x = a._slot[i];
         const y = b._slot[i];
@@ -403,7 +417,7 @@ async function loadLines(sql: Sql, where: string, params: unknown[]): Promise<Li
     rows.map((r) => ({
       ...toLine(r),
       _bin: r.billing_item_id != null ? { rack: text(r.bin_rack), shelf: text(r.bin_shelf), bin: text(r.bin_bin) } : null,
-      _slot: [text(r.pallet), r.level == null ? null : Number(r.level), r.line_no == null ? null : Number(r.line_no), text(r.model)?.toLowerCase() ?? null],
+      _slot: [text(r.pallet), r.level == null ? null : Number(r.level), r.line_no == null ? null : Number(r.line_no), (text(r.model) ?? text(r.machine_model))?.toLowerCase() ?? null],
     })),
   ).map(({ _bin, _slot, ...l }) => l);
 }
@@ -525,19 +539,52 @@ export async function searchCountItems(sql: Sql, q: string) {
   }));
 }
 
-/** Adds a counted item to a sheet; one already there comes back as it is. */
+const OPEN_SHEET_SQL = (param: string) =>
+  `exists (select 1 from inventory_sheets os join inventory_counts oc on oc.id = os.count_id and oc.status = 'open' where os.id = ${param})`;
+const LIST_SHEET_REFUSAL = "This sheet counts KatzDesk's machine list. Use \"Found a machine not on the list\" instead.";
+
+/** Adds a counted item to a by-item sheet; one already there comes back as it is. */
 export async function addItemLine(sql: Sql, userId: string, input: { sheetId: number; billingItemId: number }): Promise<LineView> {
   await requireCounter(sql, userId);
-  await openSheet(sql, input.sheetId);
+  const s = await openSheet(sql, input.sheetId);
+  if (s.mode === "list") throw new Error(LIST_SHEET_REFUSAL);
   const ok = (await sql.query(`select 1 from billing_items b where b.id = $1 and ${COUNTED_ITEM_SQL("b")}`, [input.billingItemId]))[0];
   if (!ok) throw new Error("That item isn't counted.");
-  await sql.query(
-    `insert into inventory_lines (sheet_id, billing_item_id, source) values ($1, $2, 'added')
-     on conflict (sheet_id, billing_item_id) where billing_item_id is not null and asset_id is null do nothing`,
+  const done = await sql.query(
+    `with ins as (
+       insert into inventory_lines (sheet_id, billing_item_id, source)
+       select $1, $2, 'added' where ${OPEN_SHEET_SQL("$1")}
+       on conflict (sheet_id, billing_item_id) where billing_item_id is not null and asset_id is null do nothing
+       returning id
+     )
+     select 1 as ok where ${OPEN_SHEET_SQL("$1")}`,
     [input.sheetId, input.billingItemId],
   );
+  if (!done.length) throw new Error(CLOSED_MESSAGE);
   const [line] = await loadLines(sql, "l.sheet_id = $1 and l.billing_item_id = $2 and l.asset_id is null", [input.sheetId, input.billingItemId]);
   return line!;
+}
+
+/** Inserts a counted line (free text or a found machine) with its first history row, only while the count is open. */
+async function insertCountedLine(sql: Sql, sheetId: number, actor: string, cols: Record<string, unknown>, qty: number, state: string | null): Promise<number> {
+  const names = Object.keys(cols);
+  const values = names.map((_, i) => `$${i + 5}`);
+  const [row] = await sql.query<{ id: number }>(
+    `with ins as (
+       insert into inventory_lines (sheet_id, qty, state, counted_at, counted_by, ${names.join(", ")})
+       select $1, $2, $3, now(), $4, ${values.join(", ")} where ${OPEN_SHEET_SQL("$1")}
+       returning id, qty, state
+     ),
+     hist as (
+       insert into inventory_line_history (line_id, old_qty, new_qty, old_state, new_state, by)
+       select id, null, qty, null, state, $4 from ins
+       returning 1
+     )
+     select ins.id from ins, (select count(*) from hist) h`,
+    [sheetId, qty, state, actor, ...Object.values(cols)],
+  );
+  if (!row) throw new Error(CLOSED_MESSAGE);
+  return Number(row.id);
 }
 
 /** An item that isn't in KatzDesk at all: listed for the admin on the export, never totalled per item. */
@@ -547,17 +594,21 @@ export async function addFreeLine(
   input: { sheetId: number; description: string; partNumber: string | null; qty: number | null },
 ): Promise<LineView> {
   await requireCounter(sql, userId);
-  await openSheet(sql, input.sheetId);
+  const s = await openSheet(sql, input.sheetId);
+  if (s.mode === "list") throw new Error(LIST_SHEET_REFUSAL);
   const description = input.description.trim();
   if (!description) throw new Error("Describe the item.");
   if (input.qty == null || !Number.isInteger(input.qty) || input.qty < 0) throw new Error("Enter how many.");
   const actor = await actorName(sql, userId);
-  const [row] = await sql.query<{ id: number }>(
-    `insert into inventory_lines (sheet_id, free_description, free_part_number, qty, source, counted_at, counted_by)
-     values ($1, $2, $3, $4, 'free', now(), $5) returning id`,
-    [input.sheetId, description.slice(0, 200), text(input.partNumber)?.slice(0, 80) ?? null, input.qty, actor],
+  const id = await insertCountedLine(
+    sql,
+    input.sheetId,
+    actor,
+    { free_description: description.slice(0, 200), free_part_number: text(input.partNumber)?.slice(0, 80) ?? null, source: "free" },
+    input.qty,
+    null,
   );
-  return lineById(sql, Number(row!.id));
+  return lineById(sql, id);
 }
 
 /** A machine at the site that KatzDesk doesn't list: counted, and on the admin's "Fix in KatzDesk" list at close. */
@@ -569,15 +620,42 @@ export async function addFoundMachine(
   await requireCounter(sql, userId);
   const s = await openSheet(sql, input.sheetId);
   if (s.kind !== "equipment") throw new Error("Found machines go on an equipment sheet.");
+  if (s.mode !== "list") throw new Error("This sheet is counted by item. Search to add the item instead.");
   const model = (await sql.query<{ name: string }>("select name from directory_equipment where archived = false and lower(btrim(name)) = lower(btrim($1)) limit 1", [input.model]))[0];
   if (!model) throw new Error("Pick a model from the list.");
   const actor = await actorName(sql, userId);
-  const [row] = await sql.query<{ id: number }>(
-    `insert into inventory_lines (sheet_id, found_model, found_serial, found_spot, found_note, qty, state, source, counted_at, counted_by)
-     values ($1, $2, $3, $4, $5, 1, 'found', 'found', now(), $6) returning id`,
-    [input.sheetId, model.name, text(input.serial), text(input.spot), text(input.note), actor],
+  const id = await insertCountedLine(
+    sql,
+    input.sheetId,
+    actor,
+    { found_model: model.name, found_serial: text(input.serial), found_spot: text(input.spot), found_note: text(input.note), source: "found" },
+    1,
+    "found",
   );
-  return lineById(sql, Number(row!.id));
+  return lineById(sql, id);
+}
+
+/**
+ * Takes off a line added during the count by mistake (a second tap on a weak signal, the wrong item). A starting line
+ * stays; count it as 0 instead.
+ */
+export async function removeAddedLine(sql: Sql, userId: string, input: { lineId: number }): Promise<void> {
+  await requireCounter(sql, userId);
+  const line = await lineById(sql, input.lineId);
+  if (!line.added) throw new Error("Only a line added during the count can be removed. Count it as 0 instead.");
+  const gone = await sql.query(
+    `delete from inventory_lines l using inventory_sheets s, inventory_counts c
+      where l.id = $1 and s.id = l.sheet_id and c.id = s.count_id and c.status = 'open'
+        and l.source in ('added', 'free', 'found')
+      returning l.id`,
+    [input.lineId],
+  );
+  if (!gone.length) throw new Error(CLOSED_MESSAGE);
+}
+
+/** A part's untouched count lines, so Remove part on a never-used part isn't blocked by them (12/1). */
+export async function releaseCountLines(sql: Sql, billingItemId: number): Promise<void> {
+  await sql.query("delete from inventory_lines where billing_item_id = $1 and qty is null and state is null and asset_id is null", [billingItemId]);
 }
 
 export async function setSheetDone(sql: Sql, userId: string, input: { sheetId: number; done: boolean }): Promise<void> {
@@ -608,8 +686,8 @@ async function fillSheet(sql: Sql, s: SheetRow): Promise<void> {
     );
   } else if (s.kind === "equipment" && s.mode === "list") {
     await sql.query(
-      `insert into inventory_lines (sheet_id, asset_id, record_qty, source)
-       select $1, a.id, a.qty, 'start' from assets a where a.site = $2 and a.status = any($3::text[])
+      `insert into inventory_lines (sheet_id, asset_id, record_qty, machine_model, machine_serial, source)
+       select $1, a.id, a.qty, a.model, a.serial, 'start' from assets a where a.site = $2 and a.status = any($3::text[])
        on conflict do nothing`,
       [s.id, s.site, [...LISTED_MACHINE_STATUSES]],
     );
@@ -643,10 +721,21 @@ export async function setSheetMode(sql: Sql, userId: string, input: { sheetId: n
   const s = await openSheet(sql, input.sheetId);
   if (s.kind !== "equipment") throw new Error("Only an equipment sheet can switch how it's counted.");
   if (s.mode === input.mode) return;
-  const counted = (await sql.query("select 1 from inventory_lines where sheet_id = $1 and (qty is not null or state is not null) limit 1", [input.sheetId]))[0];
-  if (counted) throw new Error("Clear the sheet first: someone has counted on it.");
-  await sql.query("update inventory_sheets set mode = $2 where id = $1", [input.sheetId, input.mode]);
-  await sql.query("delete from inventory_lines where sheet_id = $1", [input.sheetId]);
+  // One statement: the check, the switch and the emptying see the same sheet.
+  const [r] = await sql.query<{ switched: number }>(
+    `with untouched as (
+       select not exists (select 1 from inventory_lines where sheet_id = $1 and (qty is not null or state is not null)) as ok
+     ),
+     upd as (
+       update inventory_sheets set mode = $2 where id = $1 and (select ok from untouched) and ${OPEN_SHEET_SQL("$1")} returning id
+     ),
+     del as (
+       delete from inventory_lines where sheet_id = $1 and exists (select 1 from upd) returning 1
+     )
+     select (select count(*) from upd)::int as switched, (select count(*) from del)::int as removed`,
+    [input.sheetId, input.mode],
+  );
+  if (!r?.switched) throw new Error("Clear the sheet first: someone has counted on it.");
   await fillSheet(sql, { ...s, mode: input.mode });
 }
 
@@ -709,6 +798,11 @@ export const setInventorySheetMode = createServerFn({ method: "POST" })
   .middleware([deskMiddleware])
   .validator(z.object({ sheetId: z.number().int().positive(), mode: z.enum(["item", "list"]) }))
   .handler(async ({ data, context }) => setSheetMode(await ready(), context.userId, data));
+
+export const removeInventoryLine = createServerFn({ method: "POST" })
+  .middleware([deskMiddleware])
+  .validator(z.object({ lineId: z.number().int().positive() }))
+  .handler(async ({ data, context }) => removeAddedLine(await ready(), context.userId, data));
 
 export const clearInventorySheet = createServerFn({ method: "POST" })
   .middleware([deskMiddleware])

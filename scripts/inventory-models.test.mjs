@@ -69,3 +69,26 @@ test("set, change and clear; only an Admin can; Needs an item comes first", asyn
     await db.pg.close();
   }
 });
+
+test("tying a model takes that item's uncounted lines off the parts room; a counted one stays (review, 12/1)", async () => {
+  const db = await inventoryDb();
+  try {
+    const brewer = await db.part("ZZE-1", { kind: "equipment", item_class: "Equipment", rack: "Z", shelf: "1", bin: "1" });
+    const grinder = await db.part("ZZE-2", { kind: "equipment", item_class: "Equipment", rack: "Z", shelf: "1", bin: "2" });
+    await db.machine("ZZ Brewer", "barn-back");
+    await db.machine("ZZ Grinder", "barn-back");
+    const A = await import("../src/lib/ops/inventory-api.ts");
+    const plans = (await A.loadInventoryState(db.sql, "u-boss")).plans;
+    const { countId } = await A.startCount(db.sql, "u-boss", { name: "2026 Year-End", sheets: plans });
+    const [room] = await db.query("select id from inventory_sheets where count_id = $1 and kind = 'parts'", [countId]);
+    const lines = async () => (await db.query("select billing_item_id, qty from inventory_lines where sheet_id = $1 order by billing_item_id", [room.id])).map((l) => [l.billing_item_id, l.qty]);
+    assert.deepEqual(await lines(), [[brewer, null], [grinder, null]]);
+    const [g] = await db.query("select id from inventory_lines where sheet_id = $1 and billing_item_id = $2", [room.id, grinder]);
+    await A.saveLine(db.sql, "u-wh", { lineId: g.id, qty: 1, seenAt: null });
+    await M.setModelItem(db.sql, "u-boss", { model: "ZZ Brewer", billingItemId: brewer });
+    await M.setModelItem(db.sql, "u-boss", { model: "ZZ Grinder", billingItemId: grinder });
+    assert.deepEqual(await lines(), [[grinder, 1]]);
+  } finally {
+    await db.pg.close();
+  }
+});

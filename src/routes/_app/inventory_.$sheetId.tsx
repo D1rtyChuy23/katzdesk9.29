@@ -14,6 +14,7 @@ import {
   clearInventorySheet,
   getInventorySheet,
   listInventoryModelNames,
+  removeInventoryLine,
   saveInventoryLine,
   searchInventoryItems,
   setInventorySheetDone,
@@ -103,6 +104,14 @@ function SheetPage() {
                     inputRef={(el) => (inputs.current[i] = el)}
                     onNext={() => inputs.current.slice(i + 1).find(Boolean)?.focus()}
                     onSave={(input) => saveInventoryLine({ data: input })}
+                    onRemove={async (lineId) => {
+                      try {
+                        await removeInventoryLine({ data: { lineId } });
+                        refresh();
+                      } catch (e) {
+                        toast.error(errText(e));
+                      }
+                    }}
                     onSaved={(saved) => {
                       setCounted((m) => new Map(m).set(saved.id, saved.qty != null || saved.state != null));
                       // A save takes the sheet's Done mark off on the server; read the sheet again so it shows.
@@ -117,8 +126,9 @@ function SheetPage() {
         {!data.lines.length ? <li className="py-6 text-center text-sm text-muted-foreground">Nothing on this sheet yet. Search above to add what's here.</li> : null}
       </ul>
 
-      {!closed ? <AddFree sheetId={id} onAdded={refresh} /> : null}
-      {!closed && sheet.kind === "equipment" ? <FoundMachine sheetId={id} onAdded={refresh} /> : null}
+      {/* A KatzDesk-list sheet takes machines only; a by-item sheet takes items (12/1). */}
+      {!closed && !list ? <AddFree sheetId={id} onAdded={refresh} /> : null}
+      {!closed && list ? <FoundMachine sheetId={id} onAdded={refresh} /> : null}
 
       {!closed ? (
         <div className="mt-6 flex flex-wrap gap-2">

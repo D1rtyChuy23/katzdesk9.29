@@ -53,6 +53,9 @@ create table if not exists inventory_lines (
   state             text check (state in ('there', 'missing', 'found')),
   -- The machine row's qty when the line was made (a bulk row of 36 carafes asks "How many are here?").
   record_qty        int,
+  -- The machine's model and serial when the line was made, so the line still reads right if the unit is deleted.
+  machine_model     text,
+  machine_serial    text,
   source            text not null check (source in ('start', 'workbook', 'history', 'added', 'found', 'free')),
   -- The Technician Stock workbook's last count, for the admin's view only (counters never see it).
   workbook_qty      int,
