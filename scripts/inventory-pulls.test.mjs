@@ -347,3 +347,26 @@ test("QuickBooks history on a merged duplicate bills its keeper (review, 12/2)",
     await db.pg.close();
   }
 });
+
+test("a loose line on a ticket with only a scheduled date is dated like a pull (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const { countId } = await started(db, ["Houston parts room"]);
+    const [{ id }] = await db.query(
+      "insert into service_jobs (kind, call_id, customer, wo, status, scheduled, technician) values ('service', 'C-SCH', 'ZZ Diner', 'WO-SCH', 'Open', '2026-12-12', 'Ryan Gloria') returning id",
+    );
+    await db.query("insert into ticket_charges (job_id, item, qty, rate, kind) values ($1, 'PARTS : NOT-A-PART-7', 1, 10, 'part')", [id]);
+    const [{ id: gone }] = await db.query(
+      "insert into service_jobs (kind, call_id, customer, wo, status, received, technician) values ('service', 'C-CAN', 'ZZ Diner', 'WO-CAN', 'Cancelled', '2026-12-12', 'Ryan Gloria') returning id",
+    );
+    await db.query("insert into ticket_charges (job_id, item, qty, rate, kind) values ($1, 'PARTS : NOT-A-PART-8', 1, 10, 'part')", [gone]);
+    const loose = await P.loadUnmatchedPulls(db.sql, countId);
+    assert.deepEqual(
+      loose.map((l) => [l.refId, l.pullDay]),
+      [[Number(id), "2026-12-12"]],
+      "no received date: its scheduled day; a cancelled ticket isn't listed",
+    );
+  } finally {
+    await db.pg.close();
+  }
+});

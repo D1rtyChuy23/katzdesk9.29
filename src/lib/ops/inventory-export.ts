@@ -256,7 +256,8 @@ export async function inventoryWorkbook(sql: Sql, countId: number, opts: { showC
   for (const x of totals) {
     if (!x.leaseLoan) continue;
     const i = info(x.partId);
-    locRows.push([LEASE, i.item, i.sku, i.description, x.leaseLoan, 0, 0, x.leaseLoan]);
+    // Nobody counts Lease / Loan: its units go into Enter only (review, 12/2).
+    locRows.push([LEASE, i.item, i.sku, i.description, "", 0, 0, x.leaseLoan]);
   }
   tab(book, "By Location", locHead, locRows, ["Item", "Part #"], { Location: 18, Item: 30, "Part #": 18, Description: 40 });
 
@@ -308,6 +309,8 @@ export async function inventoryWorkbook(sql: Sql, countId: number, opts: { showC
       "",
       "Not a KatzDesk part: not in any total",
     ]);
+  // One list in day order (a row with no day last); the sort keeps each day's own order.
+  pullRows.sort((a, b) => (a[0] === b[0] ? 0 : !a[0] ? 1 : !b[0] ? -1 : String(a[0]) < String(b[0]) ? -1 : 1));
   tab(book, "Open Pulls", pullHead, pullRows, ["Item", "Part #"], { Record: 28, Customer: 30, Item: 30, "Part #": 18, When: 20, "Compared with": 24 });
 
   // 6. Fix in KatzDesk: machines to fix on the Warehouse page, and models to tie to an item.

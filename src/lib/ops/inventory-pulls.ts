@@ -240,7 +240,8 @@ export async function loadUnmatchedPulls(sql: Query, countId: number): Promise<U
   }>(
     `with ${PART_USES_CTE},
      loose as (
-       select j.kind as type, j.id as ref_id, coalesce(j.completed_at, j.received) as used_on, j.customer,
+       -- Dated like a pull: completed, else received, else (no received date) scheduled.
+       select j.kind as type, j.id as ref_id, coalesce(j.completed_at, j.received, j.scheduled) as used_on, j.customer,
               nullif(concat_ws(' · ', nullif(btrim(j.call_id), ''), nullif(btrim(j.wo), '')), '') as label,
               btrim(c.item) as item, c.qty::numeric as qty
          from ticket_charges c

@@ -281,6 +281,16 @@ test("the Summary's pull lines say what they count; Lease / Loan isn't a count (
     assert.ok(loose, `ticket ${n}'s line is listed`);
     assert.equal(loose[ph.indexOf("In the number")], "Not a KatzDesk part: not in any total");
     assert.equal(loose[ph.indexOf("Part #")], "");
+    assert.deepEqual(
+      pulls.slice(1).map((r) => r[ph.indexOf("Pull day")]),
+      ["2026-12-18", "2026-12-19", "2026-12-22"],
+      "listed in day order with the pulls",
+    );
+    const byLoc = rowsOf(wb, "By Location");
+    const lh = byLoc[0];
+    const leaseRow = byLoc.find((r) => r[lh.indexOf("Location")] === "Lease / Loan");
+    assert.equal(leaseRow[lh.indexOf("Counted")], "", "By Location doesn't call Lease / Loan counted either");
+    assert.equal(leaseRow[lh.indexOf("Enter in NetSuite")], 1);
   } finally {
     await db.pg.close();
   }
