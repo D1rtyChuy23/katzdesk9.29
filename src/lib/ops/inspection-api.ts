@@ -2519,6 +2519,37 @@ export const findSerialOwner = createServerFn({ method: "GET" })
   .validator((d: z.infer<typeof ownerInput>) => ownerInput.parse(d))
   .handler(async ({ data }): Promise<SerialOwner | null> => linkableSerialOwner(await ready(), data));
 
+/** Each account unit's machine, and each serial key's machine (merges followed), for M4's by-machine count. */
+async function machineMaps(sql: Sql): Promise<{ unit: Map<number, number>; serial: Map<string, number> }> {
+  const [units, serials] = await Promise.all([
+    sql.query<{ id: number; machine_id: number }>("select id, machine_id from account_equipment where machine_id is not null"),
+    sql.query<{ serial_key: string; id: number }>("select serial_key, coalesce(merged_into, id) as id from machines where serial_key is not null"),
+  ]);
+  return { unit: new Map(units.map((u) => [Number(u.id), Number(u.machine_id)])), serial: new Map(serials.map((m) => [m.serial_key, Number(m.id)])) };
+}
+
+/**
+ * Phase M4's check: claimLinked, by machine first. A list row and a visit unit on the same machine (the row's unit id,
+ * else its serial) claim each other, in the load's order; the rest go through today's matching.
+ */
+function claimByMachine(pieces: Piece[], linked: AcctUnit[], catalog: string[], machineOf: { unit: Map<number, number>; serial: Map<string, number> }): number[] {
+  const claims = pieces.map(() => -1);
+  const used = new Set<number>();
+  pieces.forEach((p, i) => {
+    const key = serialKey(p.serial);
+    const m = (p.unitId != null ? machineOf.unit.get(p.unitId) : undefined) ?? (key ? machineOf.serial.get(key) : undefined);
+    if (m == null) return;
+    const u = linked.find((x) => !used.has(x.id) && machineOf.unit.get(x.id) === m);
+    if (!u) return;
+    claims[i] = u.id;
+    used.add(u.id);
+  });
+  const rest = pieces.map((_, i) => i).filter((i) => claims[i]! < 0);
+  const restClaims = claimLinked(rest.map((i) => pieces[i]!), linked.filter((u) => !used.has(u.id)), catalog);
+  rest.forEach((i, j) => (claims[i] = restClaims[j]!));
+  return claims;
+}
+
 /** One install whose equipment list and pre-inspection disagree. */
 export type UnitMismatch = {
   installId: number;
@@ -2541,7 +2572,7 @@ export type UnitMismatch = {
  * machine with no serial or a short one is likely a unit already on the account, for review. Reads only: it matches
  * rows to units the way a load does, but it never adds a row, makes a unit or links one.
  */
-export async function findUnitMismatches(sql: Sql): Promise<UnitMismatch[]> {
+export async function findUnitMismatches(sql: Sql, opts: { byMachine?: boolean } = {}): Promise<UnitMismatch[]> {
   const installs = await sql.query<ListRow & { id: number; customer: string; equip_status: string | null }>(
     "select id, customer, equipment, serial, power_voltage, machines, complete, equip_status from installs where archived = false order by id",
   );
@@ -2549,9 +2580,9 @@ export async function findUnitMismatches(sql: Sql): Promise<UnitMismatch[]> {
   const catalog = await catalogNames(sql);
   const [units, items, photos] = await Promise.all([
     sql.query<
-      AcctUnit & { install_id: number; visit_kind: string | null; core_needed: string | null; note: string | null; installed: unknown }
+      AcctUnit & { install_id: number; visit_kind: string | null; core_needed: string | null; note: string | null; installed: unknown; machine_id: number | null }
     >(
-      `select u.install_id, a.id, a.catalog_model, a.equipment_name, a.serial, a.serial_key, a.electrical, a.locked_at, a.locked_by,
+      `select u.install_id, a.id, a.catalog_model, a.equipment_name, a.serial, a.serial_key, a.electrical, a.locked_at, a.locked_by, a.machine_id,
               u.visit_kind, u.core_needed, u.note, (a.install_date is not null and coalesce(a.serial_key, '') <> '') as installed
          from install_inspection_units u join account_equipment a on a.id = u.equipment_id
         order by u.install_id, a.id`,
@@ -2577,6 +2608,7 @@ export async function findUnitMismatches(sql: Sql): Promise<UnitMismatch[]> {
   const itemsOf = new Map<string, ItemRow[]>();
   for (const i of items) itemsOf.set(`${i.install_id}:${i.equipment_id}`, [...(itemsOf.get(`${i.install_id}:${i.equipment_id}`) ?? []), i]);
   const shot = new Set(photos.map((p) => `${p.install_id}:${p.equipment_id}`));
+  const machineOf = opts.byMachine ? await machineMaps(sql) : null;
   const out: UnitMismatch[] = [];
   for (const row of installs) {
     const linked = byInstall.get(row.id) ?? [];
@@ -2591,7 +2623,7 @@ export async function findUnitMismatches(sql: Sql): Promise<UnitMismatch[]> {
       !!(u.visit_kind ?? "").trim() ||
       !!(u.core_needed ?? "").trim();
     const priority = [...linked].sort((a, b) => Number(recorded(b)) - Number(recorded(a)) || a.id - b.id);
-    const claims = claimLinked(pieces, priority, catalog);
+    const claims = machineOf ? claimByMachine(pieces, priority, catalog, machineOf) : claimLinked(pieces, priority, catalog);
     const onlyOnPreInspection = priority
       .filter((u) => !claims.includes(u.id))
       .sort((a, b) => a.id - b.id)

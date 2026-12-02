@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getSql, type Sql } from "@/lib/db";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { isWalkIn, normalizeCustomerKey } from "@/lib/ops/customer-key";
+import { findUnitMismatches, type UnitMismatch } from "@/lib/ops/inspection-api";
 
 /**
  * Link Check (Phase 0 of "One Record Per Machine Plan", Chuy 11/24): a read-only look at how records point at customers
@@ -226,6 +227,11 @@ export type MachineReport = {
     differentSamples: number[];
     events: number;
   };
+  /**
+   * M4's check: Equipment Mismatches counted today's way and by machine (a list row and a visit unit on the same machine
+   * claim each other first). Installs with a mismatch each way, and the installs where the two ways disagree.
+   */
+  mismatchesBothWays?: { today: number; byMachine: number; differ: { installId: number; customer: string; today: string; byMachine: string }[] };
   links: { rebuildMachinesNoAsset: number; rebuildMachinesMissingAsset: number; modulesMissingUnit: number; ticketUnits: number; inspectionUnits: number };
   /**
    * The rows that name one of a machine's records, with the machine itself (phase M2), when they have the column.
@@ -427,6 +433,7 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
           )
         )[0]!
       : null;
+  const mismatchesBothWays = statusRow && has("account_equipment", "machine_id") ? compareMismatches(await findUnitMismatches(sql), await findUnitMismatches(sql, { byMachine: true })) : null;
   const links = {
     rebuildMachinesNoAsset: has("rebuild_machines", "asset_id") ? await count(sql, "select count(*)::int as n from rebuild_machines where asset_id is null") : 0,
     rebuildMachinesMissingAsset: has("rebuild_machines", "asset_id")
@@ -541,11 +548,34 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
             },
           }
         : {}),
+      ...(mismatchesBothWays ? { mismatchesBothWays } : {}),
       ...(machineLinks.length ? { machineLinks } : {}),
       installLists: { installs: listInstalls, rows: rowsTotal, rowsWithoutUnit, rowsDangling },
     },
     tableRows,
   };
+}
+
+/** One install's list-vs-visit mismatch in a line ("none" when the list and the visit agree). */
+export function describeMismatch(m: UnitMismatch | undefined): string {
+  const parts: string[] = [];
+  if (m?.onlyOnPreInspection.length) parts.push(`only on the pre-inspection: ${m.onlyOnPreInspection.map((u) => `unit #${u.equipmentId}`).join(", ")}`);
+  if (m?.onlyOnList.length) parts.push(`only on the list: ${m.onlyOnList.map((r) => r.serial || r.equipment).join(", ")}`);
+  return parts.join("; ") || "none";
+}
+
+/** Today's Equipment Mismatches against the by-machine count: how many installs each way, and where they disagree. */
+export function compareMismatches(today: UnitMismatch[], byMachine: UnitMismatch[]): NonNullable<MachineReport["mismatchesBothWays"]> {
+  const real = (list: UnitMismatch[]) => new Map(list.filter((m) => m.onlyOnPreInspection.length || m.onlyOnList.length).map((m) => [m.installId, m]));
+  const a = real(today);
+  const b = real(byMachine);
+  const differ: { installId: number; customer: string; today: string; byMachine: string }[] = [];
+  for (const id of [...new Set([...a.keys(), ...b.keys()])].sort((x, y) => x - y)) {
+    const t = describeMismatch(a.get(id));
+    const m = describeMismatch(b.get(id));
+    if (t !== m) differ.push({ installId: id, customer: (a.get(id) ?? b.get(id))!.customer, today: t, byMachine: m });
+  }
+  return { today: a.size, byMachine: b.size, differ };
 }
 
 async function ready() {

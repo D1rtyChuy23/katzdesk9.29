@@ -217,6 +217,32 @@ function Page() {
                   {` · ${fmt(r.machines.machineStatus.events)} status events`}
                 </li>
               ) : null}
+              {r.machines.mismatchesBothWays ? (
+                <li data-testid="link-check-mismatches-both-ways">
+                  {/* Phase M4's check: Equipment Mismatches counted today's way and by machine. */}
+                  Equipment Mismatches: {fmt(r.machines.mismatchesBothWays.today)} installs today · {fmt(r.machines.mismatchesBothWays.byMachine)} by machine ·{" "}
+                  {r.machines.mismatchesBothWays.differ.length ? (
+                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                      {fmt(r.machines.mismatchesBothWays.differ.length)} install{r.machines.mismatchesBothWays.differ.length === 1 ? "" : "s"} differ
+                    </span>
+                  ) : (
+                    "✓ the same both ways"
+                  )}
+                  {r.machines.mismatchesBothWays.differ.length ? (
+                    <ul className="mt-1 ml-4 list-disc space-y-0.5">
+                      {r.machines.mismatchesBothWays.differ.slice(0, 20).map((d) => (
+                        <li key={d.installId}>
+                          <Link to="/installs" search={{ open: d.installId }} className="underline underline-offset-2">
+                            Install #{d.installId}
+                          </Link>{" "}
+                          ({d.customer}) — today: {d.today} · by machine: {d.byMachine}
+                        </li>
+                      ))}
+                      {r.machines.mismatchesBothWays.differ.length > 20 ? <li>…and {fmt(r.machines.mismatchesBothWays.differ.length - 20)} more</li> : null}
+                    </ul>
+                  ) : null}
+                </li>
+              ) : null}
               <li>
                 Install lists: {fmt(r.machines.installLists.rows)} machine rows on {fmt(r.machines.installLists.installs)} installs ·{" "}
                 {fmt(r.machines.installLists.rowsWithoutUnit)} without a unit link
