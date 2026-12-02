@@ -256,3 +256,32 @@ test("a line nobody counted shows on its row (review, 12/2)", async () => {
     await db.pg.close();
   }
 });
+
+test("the Summary's pull lines say what they count; Lease / Loan isn't a count (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const { countId } = await countedOne(db);
+    const n = await ticket(db, "NOT-A-PART-9", "2026-12-19", 3);
+    const wb = book(await E.inventoryWorkbook(db.sql, countId, { showCost: false, builtAt: BUILT }));
+    const rows = rowsOf(wb, "Summary");
+    const line = (label) => rows.find((r) => r[0] === label)?.[1];
+    assert.equal(line("Pulls since the NetSuite start (billed or not)"), 2);
+    assert.equal(line("Pulls not billed yet"), 1);
+    assert.equal(line("Bill lines naming no KatzDesk part"), 1);
+    const head = rows.find((r) => r[0] === "Location");
+    const lease = rows.find((r) => r[0] === "Lease / Loan");
+    assert.equal(lease[head.indexOf("Units counted")], "", "nobody counted Lease / Loan");
+    assert.equal(lease[head.indexOf("Enter in NetSuite")], 1);
+    const all = rows.find((r) => r[0] === "All locations");
+    assert.equal(all[head.indexOf("Units counted")], 12);
+    assert.equal(all[head.indexOf("Enter in NetSuite")], 14, "13 for the part + 1 loaned");
+    const pulls = rowsOf(wb, "Open Pulls");
+    const ph = pulls[0];
+    const loose = pulls.find((r) => r[ph.indexOf("Item")] === "PARTS : NOT-A-PART-9");
+    assert.ok(loose, `ticket ${n}'s line is listed`);
+    assert.equal(loose[ph.indexOf("In the number")], "Not a KatzDesk part: not in any total");
+    assert.equal(loose[ph.indexOf("Part #")], "");
+  } finally {
+    await db.pg.close();
+  }
+});

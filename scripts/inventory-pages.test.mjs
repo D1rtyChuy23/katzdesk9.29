@@ -158,3 +158,13 @@ test("a location can't be carried onto another that was already on the list (rev
   const r = I.renameTechLocations(saved, ["Houston - WH", "San Antonio WH", "Austin WH"], { "Bill McKinley": "Dallas WH", "Lance Oden": "San Antonio WH" });
   assert.deepEqual(r, { techLocations: { "Lance Oden": "San Antonio WH" }, unplaced: ["Bill McKinley"] });
 });
+
+test("Close's confirm says what isn't done yet (review, 12/2)", () => {
+  const sheet = (done, lines, counted) => ({ done, lines, counted });
+  assert.equal(I.closeWarning([sheet(true, 5, 5), sheet(false, 4, 1), sheet(false, 2, 2)]), "2 of 3 sheets aren't Done and 3 lines aren't counted yet. ");
+  assert.equal(I.closeWarning([sheet(false, 1, 0)]), "1 of 1 sheet isn't Done and 1 line isn't counted yet. ");
+  assert.equal(I.closeWarning([sheet(true, 3, 3)]), "", "all done: nothing to say");
+  const page = src("src/routes/_app/inventory.tsx");
+  assert.match(page, /window\.confirm\(`Close \$\{name\}\? \$\{closeWarning\(sheets\)\}/);
+  assert.match(page, /<CloseSection countId=\{state\.count!\.id\} name=\{state\.count!\.name\} sheets=\{state\.sheets\} \/>/);
+});

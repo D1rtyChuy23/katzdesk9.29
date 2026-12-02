@@ -52,6 +52,17 @@ export function renameTechLocations(
   return { techLocations: out, unplaced };
 }
 
+/** What Close's confirm says isn't finished: "3 of 13 sheets aren't Done and 12 lines aren't counted yet. " (12/2). */
+export function closeWarning(sheets: { done: boolean; lines: number; counted: number }[]): string {
+  const notDone = sheets.filter((x) => !x.done).length;
+  const blank = sheets.reduce((a, x) => a + Math.max(0, x.lines - x.counted), 0);
+  const left = [
+    notDone ? `${notDone} of ${sheets.length} ${sheets.length === 1 ? "sheet" : "sheets"} ${notDone === 1 ? "isn't" : "aren't"} Done` : "",
+    blank ? `${blank} ${blank === 1 ? "line isn't" : "lines aren't"} counted` : "",
+  ].filter(Boolean);
+  return left.length ? `${left.join(" and ")} yet. ` : "";
+}
+
 export type SheetKind = "parts" | "vehicle" | "equipment";
 export type SheetMode = "item" | "list";
 export type SheetPlan = {

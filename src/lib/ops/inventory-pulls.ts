@@ -22,6 +22,7 @@
 import type { Sql } from "@/lib/db";
 import { LIVE_INVOICE_SQL, locationKey, warehouseForTech } from "@/lib/ops/billing-rules";
 import { HOUSTON } from "@/lib/ops/inventory";
+import { BILLED_ON_INSTALL } from "@/lib/ops/merged-ticket";
 import { PART_USES_CTE } from "@/lib/ops/part-usage-api";
 import { sameTech } from "@/lib/ops/tech-match";
 import { isServiceDeptAccount } from "@/lib/ops/warehouse-invoice";
@@ -60,12 +61,49 @@ export type BillFirstRow = {
 const RECORD_TYPES = ["pm", "install", "rebuild"];
 const LIVE_STATUS = (col: string) => `lower(regexp_replace(${col}, '[^A-Za-z]+', '', 'g')) not in ('voided', 'void')`;
 
+/** Where a pull bills from: its invoice's location, else the tech's warehouse, else Houston (Export Billing's rule). */
+const billLocation = (r: { bill_location: string | null; tech: string | null }, locations: string[]): string =>
+  countLocation(r.bill_location, locations) ?? countLocation(warehouseForTech(r.tech), locations) ?? HOUSTON;
+
 /** The location a bill's own invoice names, spelled as the count spells it (an unknown one stays as written). */
 function countLocation(raw: string | null, locations: string[]): string | null {
   const s = String(raw ?? "").trim();
   if (!s) return null;
   return locations.find((l) => locationKey(l) === locationKey(s)) ?? s;
 }
+
+/**
+ * For rows of `pl` (type, ref_id): the record's tech, whether NetSuite has billed it, and the location its latest live
+ * invoice bills from. `$2` is RECORD_TYPES. QuickBooks history on a duplicate merged into a ticket bills the keeper
+ * (review, 12/2).
+ */
+const RECORD_STATE_COLS = `
+            coalesce(sj.technician, p.technician, ins.technician, r.owner) as tech,
+            case
+              when pl.type = 'pm' then exists (select 1 from record_ns_invoices x where x.pm_id = pl.ref_id and ${LIVE_STATUS("x.status")})
+              when pl.type = 'install' then exists (select 1 from record_ns_invoices x where x.install_id = pl.ref_id and ${LIVE_STATUS("x.status")})
+              when pl.type = 'rebuild' then rebuild_invoice_on_so(pl.ref_id)
+              else ${LIVE_INVOICE_SQL("pl.ref_id")}
+                or exists (select 1 from wo_history h where h.job_id = pl.ref_id
+                              or h.job_id in (select d.id from service_jobs d where d.duplicate_of = pl.ref_id and d.id <> pl.ref_id))
+            end as billed,
+            case
+              when pl.type in ('pm', 'install') then (
+                select x.location from record_ns_invoices x
+                 where (case when pl.type = 'pm' then x.pm_id else x.install_id end) = pl.ref_id
+                   and ${LIVE_STATUS("x.status")} and btrim(coalesce(x.location, '')) <> ''
+                 order by x.invoice_date desc nulls first, x.id desc limit 1)
+              when pl.type = 'rebuild' then null
+              else (
+                select ti.location from ticket_invoices ti
+                 where ti.job_id = pl.ref_id and ${LIVE_STATUS("ti.status")} and btrim(coalesce(ti.location, '')) <> ''
+                 order by ti.invoice_date desc nulls first, ti.id desc limit 1)
+            end as bill_location`;
+const RECORD_STATE_JOINS = `
+       left join service_jobs sj on pl.type <> all($2::text[]) and sj.id = pl.ref_id
+       left join pm_jobs p on pl.type = 'pm' and p.id = pl.ref_id
+       left join installs ins on pl.type = 'install' and ins.id = pl.ref_id
+       left join rebuilds r on pl.type = 'rebuild' and r.id = pl.ref_id`;
 
 export async function loadPulls(sql: Query, countId: number): Promise<Pull[]> {
   const c = (
@@ -101,30 +139,9 @@ export async function loadPulls(sql: Query, countId: number): Promise<Pull[]> {
          left join service_jobs t on bl.type <> all($2::text[]) and t.id = bl.ref_id
      )
      select pl.part_id, pl.type, pl.ref_id, pl.used_on::text as used_on, pl.customer, pl.label, pl.qty::float8 as qty,
-            coalesce(sj.technician, p.technician, ins.technician, r.owner) as tech,
-            case
-              when pl.type = 'pm' then exists (select 1 from record_ns_invoices x where x.pm_id = pl.ref_id and ${LIVE_STATUS("x.status")})
-              when pl.type = 'install' then exists (select 1 from record_ns_invoices x where x.install_id = pl.ref_id and ${LIVE_STATUS("x.status")})
-              when pl.type = 'rebuild' then rebuild_invoice_on_so(pl.ref_id)
-              else ${LIVE_INVOICE_SQL("pl.ref_id")} or exists (select 1 from wo_history h where h.job_id = pl.ref_id)
-            end as billed,
-            case
-              when pl.type in ('pm', 'install') then (
-                select x.location from record_ns_invoices x
-                 where (case when pl.type = 'pm' then x.pm_id else x.install_id end) = pl.ref_id
-                   and ${LIVE_STATUS("x.status")} and btrim(coalesce(x.location, '')) <> ''
-                 order by x.invoice_date desc nulls first, x.id desc limit 1)
-              when pl.type = 'rebuild' then null
-              else (
-                select ti.location from ticket_invoices ti
-                 where ti.job_id = pl.ref_id and ${LIVE_STATUS("ti.status")} and btrim(coalesce(ti.location, '')) <> ''
-                 order by ti.invoice_date desc nulls first, ti.id desc limit 1)
-            end as bill_location
+            ${RECORD_STATE_COLS}
        from pulls pl
-       left join service_jobs sj on pl.type <> all($2::text[]) and sj.id = pl.ref_id
-       left join pm_jobs p on pl.type = 'pm' and p.id = pl.ref_id
-       left join installs ins on pl.type = 'install' and ins.id = pl.ref_id
-       left join rebuilds r on pl.type = 'rebuild' and r.id = pl.ref_id
+       ${RECORD_STATE_JOINS}
       where pl.used_on >= $1::date
       order by pl.used_on, pl.type, pl.ref_id, pl.part_id`,
     [c.pull_start, RECORD_TYPES],
@@ -158,7 +175,7 @@ export async function loadPulls(sql: Query, countId: number): Promise<Pull[]> {
     const billed = !!r.billed;
     if (r.type !== "rebuild" && !billed && isServiceDeptAccount(r.customer)) continue;
     const partId = Number(r.part_id);
-    const location = countLocation(r.bill_location, locations) ?? countLocation(warehouseForTech(r.tech), locations) ?? HOUSTON;
+    const location = billLocation(r, locations);
     const van = r.tech ? vans.find((v) => sameTech(v.tech, r.tech) && v.days.has(partId)) : undefined;
     const room = van ? undefined : rooms.find((x) => locationKey(x.location) === locationKey(location) && x.days.has(partId));
     const sheet = van ?? room ?? null;
@@ -179,6 +196,99 @@ export async function loadPulls(sql: Query, countId: number): Promise<Pull[]> {
       sheetId: sheet?.sheetId ?? null,
       countedDay,
       when,
+    });
+  }
+  return out;
+}
+
+/** A part line on a bill that names no KatzDesk part: listed on the export, never in any total (spec). */
+export type UnmatchedPull = {
+  type: string;
+  refId: number;
+  label: string | null;
+  customer: string | null;
+  tech: string | null;
+  location: string;
+  /** The line's item as written. */
+  item: string;
+  qty: number;
+  pullDay: string | null;
+  billed: boolean;
+};
+
+/**
+ * Part lines on the same bills Open Pulls reads (a ticket's Charges; an approved PM, install or rebuild invoice) whose
+ * item names no KatzDesk part, since the count's NetSuite start. Read the way loadPulls reads its pulls; not totalled.
+ */
+export async function loadUnmatchedPulls(sql: Query, countId: number): Promise<UnmatchedPull[]> {
+  const c = (
+    await sql.query<{ pull_start: string; locations: unknown }>("select pull_start::text as pull_start, locations from inventory_counts where id = $1", [countId])
+  )[0];
+  if (!c) throw new Error("That count isn't there.");
+  const locations = Array.isArray(c.locations) ? c.locations.map((l) => String(l)) : [];
+  const rows = await sql.query<{
+    type: string;
+    ref_id: number;
+    used_on: string | null;
+    customer: string | null;
+    label: string | null;
+    item: string;
+    qty: number;
+    tech: string | null;
+    billed: boolean;
+    bill_location: string | null;
+  }>(
+    `with ${PART_USES_CTE},
+     loose as (
+       select j.kind as type, j.id as ref_id, coalesce(j.completed_at, j.received) as used_on, j.customer,
+              nullif(concat_ws(' · ', nullif(btrim(j.call_id), ''), nullif(btrim(j.wo), '')), '') as label,
+              btrim(c.item) as item, c.qty::numeric as qty
+         from ticket_charges c
+         join service_jobs j on j.id = c.job_id
+        where c.kind = 'part' and btrim(coalesce(c.item, '')) <> '' and j.status <> 'Cancelled'
+          and (j.duplicate_of is null or ${BILLED_ON_INSTALL("j.id")} is not null)
+          and not exists (select 1 from part_keys pk where pk.k = lower(btrim(c.item)))
+       union all
+       select i.entity_type, i.entity_id,
+              coalesce(p.completed_at, ins.completed_at, ins.install_date, r.actual_complete, (i.approved_at at time zone 'America/Chicago')::date),
+              i.customer, coalesce(nullif(btrim(p.wo), ''), nullif(btrim(ins.wo), ''), nullif(btrim(r.title), '')),
+              btrim(l.item), l.qty::numeric
+         from invoice_lines l
+         join invoices i on i.id = l.invoice_id
+         left join pm_jobs p on i.entity_type = 'pm' and p.id = i.entity_id
+         left join installs ins on i.entity_type = 'install' and ins.id = i.entity_id
+         left join rebuilds r on i.entity_type = 'rebuild' and r.id = i.entity_id
+        where i.approved_at is not null and i.entity_type = any($2::text[]) and l.kind = 'part' and btrim(coalesce(l.item, '')) <> ''
+          and coalesce(p.status, '') <> 'Cancelled' and not coalesce(ins.archived, false) and not coalesce(r.archived, false)
+          and not exists (select 1 from part_keys pk where pk.k = lower(btrim(l.item)))
+     ),
+     pl as (
+       select type, ref_id, max(used_on) as used_on, max(customer) as customer, max(label) as label, item, sum(qty) as qty
+         from loose group by type, ref_id, item having sum(qty) > 0
+     )
+     select pl.type, pl.ref_id, pl.used_on::text as used_on, pl.customer, pl.label, pl.item, pl.qty::float8 as qty,
+            ${RECORD_STATE_COLS}
+       from pl
+       ${RECORD_STATE_JOINS}
+      where pl.used_on >= $1::date
+      order by pl.used_on, pl.type, pl.ref_id, pl.item`,
+    [c.pull_start, RECORD_TYPES],
+  );
+  const out: UnmatchedPull[] = [];
+  for (const r of rows) {
+    const billed = !!r.billed;
+    if (r.type !== "rebuild" && !billed && isServiceDeptAccount(r.customer)) continue;
+    out.push({
+      type: r.type,
+      refId: Number(r.ref_id),
+      label: r.label,
+      customer: r.customer,
+      tech: r.tech,
+      location: billLocation(r, locations),
+      item: r.item,
+      qty: Math.round(Number(r.qty) * 100) / 100,
+      pullDay: r.used_on ? String(r.used_on).slice(0, 10) : null,
+      billed,
     });
   }
   return out;

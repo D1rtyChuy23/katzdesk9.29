@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { downloadBase64 } from "@/components/desk/export-dialog";
-import { HOUSTON, renameTechLocations, type SheetPlan } from "@/lib/ops/inventory";
+import { HOUSTON, closeWarning, renameTechLocations, type SheetPlan } from "@/lib/ops/inventory";
 import { locationKey } from "@/lib/ops/billing-rules";
 import { SITE_LABEL } from "@/lib/ops/warehouse";
 import { bookTabs, parseStockWorkbook, type SeedProblem, type SeedRow } from "@/lib/ops/inventory-seed";
@@ -214,7 +214,7 @@ function OpenCount({ state }: { state: InventoryState }) {
       {state.canAdmin ? (
         <>
           <ProgressSection countId={state.count!.id} />
-          <CloseSection countId={state.count!.id} name={state.count!.name} />
+          <CloseSection countId={state.count!.id} name={state.count!.name} sheets={state.sheets} />
           <SeedSection countId={state.count!.id} />
           <ModelsSection />
         </>
@@ -600,7 +600,7 @@ function linkTarget(type: string): { to: (typeof RECORD_PAGE)[keyof typeof RECOR
 }
 
 /** Close and download (Admin). Closing freezes every sheet and Lease / Loan; it can be reopened. */
-function CloseSection({ countId, name }: { countId: number; name: string }) {
+function CloseSection({ countId, name, sheets }: { countId: number; name: string; sheets: InventoryState["sheets"] }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const close = useMutation({
@@ -626,7 +626,8 @@ function CloseSection({ countId, name }: { countId: number; name: string }) {
           type="button"
           disabled={close.isPending}
           onClick={() => {
-            if (window.confirm(`Close ${name}? Every sheet becomes read-only and Lease / Loan is frozen. You can reopen it.`)) close.mutate();
+            // Say what isn't finished before freezing it (review, 12/2).
+            if (window.confirm(`Close ${name}? ${closeWarning(sheets)}Every sheet becomes read-only and Lease / Loan is frozen. You can reopen it.`)) close.mutate();
           }}
         >
           <Lock className="size-4" /> Close the count
