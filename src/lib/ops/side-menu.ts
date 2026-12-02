@@ -32,6 +32,7 @@ export type MenuTo =
   | "/modules"
   | "/rebuilds"
   | "/parts"
+  | "/inventory"
   | "/library"
   | "/invoices"
   | "/analytics"
@@ -108,6 +109,8 @@ export const SIDE_MENU: MenuGroup[] = [
       { to: "/rebuilds", label: "Rebuilds", noSales: true },
       // The NetSuite item list: parts, filters, service, equipment and dispensers (11/14).
       { to: "/parts", label: "Item Catalog" },
+      // The year-end count: every warehouse and vehicle on phones, totals for NetSuite (12/1).
+      { to: "/inventory", label: "Inventory Count", noSales: true },
       { to: "/library", label: "The Library" },
     ],
   },
@@ -132,7 +135,7 @@ export const SIDE_MENU: MenuGroup[] = [
  * The Warehouse role's pages (10/29): the barn, its machines and their places, refurbs and their invoices for Katz
  * Coffee Service Dept., and parts look-up, photos and Get Later. The shell also keeps that role on these pages.
  */
-export const WAREHOUSE_PAGES: readonly MenuTo[] = ["/assets", "/warehouse", "/locations", "/modules", "/rebuilds", "/parts", "/library"];
+export const WAREHOUSE_PAGES: readonly MenuTo[] = ["/assets", "/warehouse", "/locations", "/modules", "/rebuilds", "/parts", "/inventory", "/library"];
 
 /** The menu for a role. `isAdmin` is the owner. A group left with no pages is dropped. */
 export function menuFor(role: DeskRole | null | undefined, isAdmin?: boolean): MenuGroup[] {

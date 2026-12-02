@@ -20,6 +20,7 @@ import { Route as AppCustomerNamesRouteImport } from './routes/_app/customer-nam
 import { Route as AppCustomersRouteImport } from './routes/_app/customers'
 import { Route as AppHandoffRouteImport } from './routes/_app/handoff'
 import { Route as AppInstallsRouteImport } from './routes/_app/installs'
+import { Route as AppInventoryRouteImport } from './routes/_app/inventory'
 import { Route as AppInvoicesRouteImport } from './routes/_app/invoices'
 import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppLinkCheckRouteImport } from './routes/_app/link-check'
@@ -39,6 +40,7 @@ import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppTlcRouteImport } from './routes/_app/tlc'
 import { Route as AppUnitMismatchesRouteImport } from './routes/_app/unit-mismatches'
 import { Route as AppWarehouseRouteImport } from './routes/_app/warehouse'
+import { Route as AppInventorySheetIdRouteImport } from './routes/_app/inventory_.$sheetId'
 import { Route as AppMachinesMachineIdRouteImport } from './routes/_app/machines.$machineId'
 import { Route as ApiAdminPartsExportRouteImport } from './routes/api/admin/parts-export'
 import { Route as ApiAdminTicketsInWindowRouteImport } from './routes/api/admin/tickets-in-window'
@@ -101,6 +103,11 @@ const AppHandoffRoute = AppHandoffRouteImport.update({
 const AppInstallsRoute = AppInstallsRouteImport.update({
   id: '/installs',
   path: '/installs',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInventoryRoute = AppInventoryRouteImport.update({
+  id: '/inventory',
+  path: '/inventory',
   getParentRoute: () => AppRoute,
 } as any)
 const AppInvoicesRoute = AppInvoicesRouteImport.update({
@@ -198,6 +205,11 @@ const AppWarehouseRoute = AppWarehouseRouteImport.update({
   path: '/warehouse',
   getParentRoute: () => AppRoute,
 } as any)
+const AppInventorySheetIdRoute = AppInventorySheetIdRouteImport.update({
+  id: '/inventory_/$sheetId',
+  path: '/inventory/$sheetId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppMachinesMachineIdRoute = AppMachinesMachineIdRouteImport.update({
   id: '/machines/$machineId',
   path: '/machines/$machineId',
@@ -256,6 +268,7 @@ export interface FileRoutesByFullPath {
   '/customers': typeof AppCustomersRoute
   '/handoff': typeof AppHandoffRoute
   '/installs': typeof AppInstallsRoute
+  '/inventory': typeof AppInventoryRoute
   '/invoices': typeof AppInvoicesRoute
   '/library': typeof AppLibraryRoute
   '/link-check': typeof AppLinkCheckRoute
@@ -275,6 +288,7 @@ export interface FileRoutesByFullPath {
   '/tlc': typeof AppTlcRoute
   '/unit-mismatches': typeof AppUnitMismatchesRoute
   '/warehouse': typeof AppWarehouseRoute
+  '/inventory/$sheetId': typeof AppInventorySheetIdRoute
   '/machines/$machineId': typeof AppMachinesMachineIdRoute
   '/api/admin/parts-export': typeof ApiAdminPartsExportRoute
   '/api/admin/tickets-in-window': typeof ApiAdminTicketsInWindowRoute
@@ -295,6 +309,7 @@ export interface FileRoutesByTo {
   '/customers': typeof AppCustomersRoute
   '/handoff': typeof AppHandoffRoute
   '/installs': typeof AppInstallsRoute
+  '/inventory': typeof AppInventoryRoute
   '/invoices': typeof AppInvoicesRoute
   '/library': typeof AppLibraryRoute
   '/link-check': typeof AppLinkCheckRoute
@@ -315,6 +330,7 @@ export interface FileRoutesByTo {
   '/unit-mismatches': typeof AppUnitMismatchesRoute
   '/warehouse': typeof AppWarehouseRoute
   '/': typeof AppIndexRoute
+  '/inventory/$sheetId': typeof AppInventorySheetIdRoute
   '/machines/$machineId': typeof AppMachinesMachineIdRoute
   '/api/admin/parts-export': typeof ApiAdminPartsExportRoute
   '/api/admin/tickets-in-window': typeof ApiAdminTicketsInWindowRoute
@@ -337,6 +353,7 @@ export interface FileRoutesById {
   '/_app/customers': typeof AppCustomersRoute
   '/_app/handoff': typeof AppHandoffRoute
   '/_app/installs': typeof AppInstallsRoute
+  '/_app/inventory': typeof AppInventoryRoute
   '/_app/invoices': typeof AppInvoicesRoute
   '/_app/library': typeof AppLibraryRoute
   '/_app/link-check': typeof AppLinkCheckRoute
@@ -357,6 +374,7 @@ export interface FileRoutesById {
   '/_app/unit-mismatches': typeof AppUnitMismatchesRoute
   '/_app/warehouse': typeof AppWarehouseRoute
   '/_app/': typeof AppIndexRoute
+  '/_app/inventory_/$sheetId': typeof AppInventorySheetIdRoute
   '/_app/machines/$machineId': typeof AppMachinesMachineIdRoute
   '/api/admin/parts-export': typeof ApiAdminPartsExportRoute
   '/api/admin/tickets-in-window': typeof ApiAdminTicketsInWindowRoute
@@ -380,6 +398,7 @@ export interface FileRouteTypes {
     | '/customers'
     | '/handoff'
     | '/installs'
+    | '/inventory'
     | '/invoices'
     | '/library'
     | '/link-check'
@@ -399,6 +418,7 @@ export interface FileRouteTypes {
     | '/tlc'
     | '/unit-mismatches'
     | '/warehouse'
+    | '/inventory/$sheetId'
     | '/machines/$machineId'
     | '/api/admin/parts-export'
     | '/api/admin/tickets-in-window'
@@ -419,6 +439,7 @@ export interface FileRouteTypes {
     | '/customers'
     | '/handoff'
     | '/installs'
+    | '/inventory'
     | '/invoices'
     | '/library'
     | '/link-check'
@@ -439,6 +460,7 @@ export interface FileRouteTypes {
     | '/unit-mismatches'
     | '/warehouse'
     | '/'
+    | '/inventory/$sheetId'
     | '/machines/$machineId'
     | '/api/admin/parts-export'
     | '/api/admin/tickets-in-window'
@@ -460,6 +482,7 @@ export interface FileRouteTypes {
     | '/_app/customers'
     | '/_app/handoff'
     | '/_app/installs'
+    | '/_app/inventory'
     | '/_app/invoices'
     | '/_app/library'
     | '/_app/link-check'
@@ -480,6 +503,7 @@ export interface FileRouteTypes {
     | '/_app/unit-mismatches'
     | '/_app/warehouse'
     | '/_app/'
+    | '/_app/inventory_/$sheetId'
     | '/_app/machines/$machineId'
     | '/api/admin/parts-export'
     | '/api/admin/tickets-in-window'
@@ -580,6 +604,13 @@ declare module '@tanstack/react-router' {
       path: '/installs'
       fullPath: '/installs'
       preLoaderRoute: typeof AppInstallsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/inventory': {
+      id: '/_app/inventory'
+      path: '/inventory'
+      fullPath: '/inventory'
+      preLoaderRoute: typeof AppInventoryRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/invoices': {
@@ -715,6 +746,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWarehouseRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/inventory_/$sheetId': {
+      id: '/_app/inventory_/$sheetId'
+      path: '/inventory/$sheetId'
+      fullPath: '/inventory/$sheetId'
+      preLoaderRoute: typeof AppInventorySheetIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/machines/$machineId': {
       id: '/_app/machines/$machineId'
       path: '/machines/$machineId'
@@ -790,6 +828,7 @@ interface AppRouteChildren {
   AppCustomersRoute: typeof AppCustomersRoute
   AppHandoffRoute: typeof AppHandoffRoute
   AppInstallsRoute: typeof AppInstallsRoute
+  AppInventoryRoute: typeof AppInventoryRoute
   AppInvoicesRoute: typeof AppInvoicesRoute
   AppLibraryRoute: typeof AppLibraryRoute
   AppLinkCheckRoute: typeof AppLinkCheckRoute
@@ -810,6 +849,7 @@ interface AppRouteChildren {
   AppUnitMismatchesRoute: typeof AppUnitMismatchesRoute
   AppWarehouseRoute: typeof AppWarehouseRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppInventorySheetIdRoute: typeof AppInventorySheetIdRoute
   AppMachinesMachineIdRoute: typeof AppMachinesMachineIdRoute
   AppInstallsInstallIdPrintRoute: typeof AppInstallsInstallIdPrintRoute
 }
@@ -823,6 +863,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppCustomersRoute: AppCustomersRoute,
   AppHandoffRoute: AppHandoffRoute,
   AppInstallsRoute: AppInstallsRoute,
+  AppInventoryRoute: AppInventoryRoute,
   AppInvoicesRoute: AppInvoicesRoute,
   AppLibraryRoute: AppLibraryRoute,
   AppLinkCheckRoute: AppLinkCheckRoute,
@@ -843,6 +884,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppUnitMismatchesRoute: AppUnitMismatchesRoute,
   AppWarehouseRoute: AppWarehouseRoute,
   AppIndexRoute: AppIndexRoute,
+  AppInventorySheetIdRoute: AppInventorySheetIdRoute,
   AppMachinesMachineIdRoute: AppMachinesMachineIdRoute,
   AppInstallsInstallIdPrintRoute: AppInstallsInstallIdPrintRoute,
 }

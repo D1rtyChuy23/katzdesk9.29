@@ -750,7 +750,18 @@ export async function partHistory(sql: Sql, part: { id?: number; item: string; s
       limit 5`,
     machineArgs,
   );
+  // The year-end count (12/1): a counted line, or a warehouse model tied to the part. Untouched count lines don't count.
+  const counts = part.id
+    ? await sql.query<{ name: string }>(
+        `select distinct c.name from inventory_lines l join inventory_sheets s on s.id = l.sheet_id join inventory_counts c on c.id = s.count_id
+          where l.billing_item_id = $1 and (l.qty is not null or l.state is not null) order by c.name`,
+        [part.id],
+      )
+    : [];
+  const models = part.id ? await sql.query<{ model: string }>("select model from inventory_model_items where billing_item_id = $1 order by model", [part.id]) : [];
   const lines = [
+    ...counts.map((c) => `the inventory count (${c.name})`),
+    ...models.map((m) => `warehouse model ${m.model} on the inventory count`),
     ...tickets.map((t) => {
       const label = t.wo?.trim() ? `ticket ${t.wo.trim()}` : `ticket #${t.id}`;
       return t.customer?.trim() ? `${label} (${t.customer.trim()})` : label;
@@ -843,6 +854,8 @@ export const removePart = createServerFn({ method: "POST" })
     if (Number(merge?.kept ?? 0) > 0) throw new Error("Other parts were merged into this one. It can only be hidden.");
     const places = await partHistory(sql, part);
     if (places.length) throw new Error(historyError(places));
+    const { releaseCountLines } = await import("@/lib/ops/inventory-api");
+    await releaseCountLines(sql, data.id);
     const gone = await sql.query<{ id: number }>("delete from billing_items where id = $1 returning id", [data.id]);
     if (!gone.length) throw new Error("That part is no longer on the list.");
     return { removed: true };

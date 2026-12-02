@@ -15,7 +15,7 @@ const OWNER = [
   ["Sales & Installs", ["Pipeline", "Install Board", "Handoff"]],
   ["Service", ["Tickets", "PMs", "TLC + Factor", "Runbook Readiness", "Out Of Network"]],
   ["Assets", ["Equipment", "Equipment Mismatches", "Barn Warehouse", "Locations", "Modules"]],
-  ["Shop", ["Rebuilds", "Item Catalog", "The Library"]],
+  ["Shop", ["Rebuilds", "Item Catalog", "Inventory Count", "The Library"]],
   ["Billing & Reports", ["Invoices", "Analytics"]],
   ["Admin", ["Settings", "Access"]],
 ];
@@ -42,6 +42,7 @@ test("a sales rep sees Service's lists only, not the planner, the bench, runbook
     ["Sales & Installs", ["Pipeline", "Install Board", "Handoff"]],
     ["Service", ["Tickets", "PMs", "TLC + Factor"]],
     ["Assets", ["Equipment", "Equipment Mismatches", "Barn Warehouse", "Locations", "Modules"]],
+    // The year-end count is the team's, not sales' (12/1).
     ["Shop", ["Item Catalog", "The Library"]],
     ["Billing & Reports", ["Analytics"]],
     ["Admin", ["Settings"]],
@@ -50,14 +51,14 @@ test("a sales rep sees Service's lists only, not the planner, the bench, runbook
   assert.deepEqual(shape(menuFor("sales", true)), OWNER);
 });
 
-test("the Warehouse role sees its seven pages, under Assets and Shop, even as the owner", () => {
+test("the Warehouse role sees its eight pages, under Assets and Shop, even as the owner", () => {
   const warehouse = [
     ["Assets", ["Equipment", "Barn Warehouse", "Locations", "Modules"]],
-    ["Shop", ["Rebuilds", "Item Catalog", "The Library"]],
+    ["Shop", ["Rebuilds", "Item Catalog", "Inventory Count", "The Library"]],
   ];
   assert.deepEqual(shape(menuFor("warehouse", false)), warehouse);
   assert.deepEqual(shape(menuFor("warehouse", true)), warehouse);
-  assert.deepEqual([...WAREHOUSE_PAGES].sort(), ["/assets", "/library", "/locations", "/modules", "/parts", "/rebuilds", "/warehouse"]);
+  assert.deepEqual([...WAREHOUSE_PAGES].sort(), ["/assets", "/inventory", "/library", "/locations", "/modules", "/parts", "/rebuilds", "/warehouse"]);
 });
 
 test("every page stays at its address, and each menu link is a real page", () => {
