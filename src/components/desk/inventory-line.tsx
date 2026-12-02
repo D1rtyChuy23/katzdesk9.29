@@ -22,6 +22,7 @@ export function InventoryLine({
   onRemove,
   onNext,
   inputRef,
+  onStatus,
 }: {
   line: LineView;
   closed: boolean;
@@ -31,6 +32,8 @@ export function InventoryLine({
   onRemove?: (lineId: number) => Promise<void>;
   onNext?: () => void;
   inputRef?: (el: HTMLInputElement | null) => void;
+  /** Whether the line has work not saved yet (typed, saving or failed), so the sheet's Done can wait for it (12/1). */
+  onStatus?: (lineId: number, pending: boolean) => void;
 }) {
   const [current, setCurrent] = useState(line);
   const [save, setSave] = useState<SaveState>(() => freshSaveState(line.qty));
@@ -48,6 +51,12 @@ export function InventoryLine({
     seen.current = line.countedAt;
     setSave((s) => lineSaveState(s, { type: "synced", value: line.qty == null ? "" : String(line.qty) }));
   }, [line]);
+
+  const pending = save.dirty || save.status === "saving";
+  useEffect(() => {
+    onStatus?.(line.id, pending);
+  }, [line.id, pending, onStatus]);
+  useEffect(() => () => onStatus?.(line.id, false), [line.id, onStatus]);
 
   async function send(payload: { qty?: number | null; state?: "there" | "missing" }) {
     if (closed) return;
@@ -84,7 +93,11 @@ export function InventoryLine({
       return;
     }
     setBad(false);
-    if (!shouldSend(save, parsed.qty, current.qty)) return;
+    if (!shouldSend(save, parsed.qty, current.qty)) {
+      // Typed back to the number it already had: nothing to save, so the sheet's Done doesn't wait on it (12/2).
+      if (save.dirty && parsed.qty === current.qty) setSave((st) => lineSaveState(st, { type: "kept" }));
+      return;
+    }
     void send({ qty: parsed.qty });
   }
 

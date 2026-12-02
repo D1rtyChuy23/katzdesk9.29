@@ -28,6 +28,30 @@ export function techLocation(tech: string, s: LocationSettings): string {
   return loc && s.locations.some((l) => locationKey(l) === locationKey(loc)) ? loc : HOUSTON;
 }
 
+/**
+ * Each tech's location after the admin edits the list (review, 12/1): the same name (spelling aside) keeps it, a line
+ * renamed in its place carries the tech along; a tech whose location is gone is `unplaced`, for the admin to pick.
+ */
+export function renameTechLocations(
+  saved: string[],
+  edited: string[],
+  techLocations: Record<string, string>,
+): { techLocations: Record<string, string>; unplaced: string[] } {
+  const out: Record<string, string> = {};
+  const unplaced: string[] = [];
+  for (const [tech, loc] of Object.entries(techLocations)) {
+    const same = edited.find((l) => locationKey(l) === locationKey(loc));
+    const i = saved.findIndex((l) => locationKey(l) === locationKey(loc));
+    // Carried by position only onto a new name: a line now holding another saved location wasn't renamed (review, 12/2).
+    const atI = i >= 0 && edited.length === saved.length ? edited[i] : undefined;
+    const renamed = atI && !saved.some((l) => locationKey(l) === locationKey(atI)) ? atI : undefined;
+    const next = same ?? renamed;
+    if (next) out[tech] = next;
+    else unplaced.push(tech);
+  }
+  return { techLocations: out, unplaced };
+}
+
 export type SheetKind = "parts" | "vehicle" | "equipment";
 export type SheetMode = "item" | "list";
 export type SheetPlan = {
@@ -157,7 +181,9 @@ export type SaveEvent =
   | { type: "sent"; seq: number }
   | { type: "saved"; seq: number }
   | { type: "failed"; seq: number }
-  | { type: "synced"; value: string };
+  | { type: "synced"; value: string }
+  /** The box was committed with the number the line already has: nothing to send, nothing left unsaved. */
+  | { type: "kept" };
 
 export const freshSaveState = (qty: number | null): SaveState => ({ value: qty == null ? "" : String(qty), status: "idle", dirty: false, seq: 0 });
 
@@ -173,6 +199,8 @@ export function lineSaveState(prev: SaveState, ev: SaveEvent): SaveState {
       return ev.seq === prev.seq && prev.status === "saving" ? { ...prev, status: "failed", dirty: true } : prev;
     case "synced":
       return prev.dirty || prev.status === "saving" ? prev : { ...prev, value: ev.value };
+    case "kept":
+      return prev.status === "saving" ? prev : { ...prev, dirty: false };
   }
 }
 
