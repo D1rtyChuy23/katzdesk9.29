@@ -38,6 +38,7 @@ export const FLAGS = {
   changed: "Changed 10× or by 100+",
   twoKinds: "Counted on parts room and equipment sheets",
   notCounted: "Not counted on any sheet",
+  belowZero: "Below 0 — check",
   /** Followed by the sheet names: "Not counted on: Houston parts room". */
   partly: "Not counted on: ",
 } as const;
@@ -51,10 +52,13 @@ export function pullEffect(p: Pick<Pull, "billed" | "when">): 1 | -1 | 0 {
   return 0;
 }
 
-/** A line that moved 10× or by 100 or more against the workbook's last number. An empty bin is only checked by 100+. */
+/**
+ * A line that moved 10× or by 100 or more against the workbook's last number. Against 0, 10 or more counts as 10× (40 on
+ * the workbook and an empty bin is worth a look; 9 isn't) (review, 12/2).
+ */
 export function changedALot(qty: number, was: number): boolean {
   if (Math.abs(qty - was) >= 100) return true;
-  if (qty <= 0 || was <= 0) return false;
+  if (qty <= 0 || was <= 0) return Math.max(qty, was) >= 10;
   return Math.max(qty, was) >= 10 * Math.min(qty, was);
 }
 
@@ -128,6 +132,7 @@ export function countTotals(
       loc.takeOff = round(loc.takeOff);
       loc.enter = round(loc.counted + loc.addBack - loc.takeOff);
     }
+    if (t.enter < 0) t.flags.push(FLAGS.belowZero);
     if (t.sameDay) t.flags.push(FLAGS.sameDay);
     if (t.counted >= 100) t.flags.push(FLAGS.big);
     if (t.changed) t.flags.push(FLAGS.changed);

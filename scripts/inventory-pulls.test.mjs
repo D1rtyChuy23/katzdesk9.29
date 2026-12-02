@@ -298,3 +298,75 @@ test("an open ticket's pull day is its received day, not its scheduled day (spec
     await db.pg.close();
   }
 });
+
+test("a bill line that names no KatzDesk part is listed apart, never totalled (spec; review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    await db.part("ZZP-1");
+    const { countId } = await started(db, ["Houston parts room"]);
+    const job = await ticket(db, { sku: "ZZP-1", day: "2026-12-10", more: [["NOT-A-PART-9", 2]] });
+    await db.query("insert into ticket_charges (job_id, item, qty, rate, kind) values ($1, 'Labor', 1, 95, 'labor')", [job]);
+    const [{ id: pm }] = await db.query(
+      "insert into pm_jobs (customer, wo, status, received, completed_at, technician) values ('ZZ Diner', 'PM-LOOSE', 'Completed', '2026-12-10', '2026-12-10', 'Ryan Gloria') returning id",
+    );
+    await approved(db, "pm", pm, "ZZ-LOOSE");
+    const loose = await P.loadUnmatchedPulls(db.sql, countId);
+    assert.deepEqual(
+      loose.map((l) => [l.type, l.refId, l.item, l.qty, l.billed, l.pullDay]),
+      [
+        ["pm", Number(pm), "PARTS : ZZ-LOOSE", 1, false, "2026-12-10"],
+        ["service", job, "PARTS : NOT-A-PART-9", 2, false, "2026-12-10"],
+      ],
+      "part lines only: the labor line isn't listed",
+    );
+    assert.equal(loose[1].location, "Houston - WH");
+    assert.deepEqual(
+      find(await P.loadPulls(db.sql, countId), "service", job).map((p) => p.qty),
+      [1],
+      "only the line that names a part is a pull",
+    );
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("QuickBooks history on a merged duplicate bills its keeper (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    await db.part("ZZP-1");
+    const { countId } = await started(db, ["Houston parts room"]);
+    const keeper = await ticket(db, { sku: "ZZP-1", day: "2026-12-10" });
+    const [{ id: dup }] = await db.query(
+      "insert into service_jobs (kind, call_id, customer, wo, status, received, completed_at, technician, duplicate_of) values ('service', 'C-DUP', 'ZZ Diner', 'WO-DUP', 'Completed', '2026-12-10', '2026-12-10', 'Ryan Gloria', $1) returning id",
+      [keeper],
+    );
+    const [{ id: run }] = await db.query("insert into wo_history_runs (filename) values ('zz.csv') returning id");
+    await db.query("insert into wo_history (run_id, history_ref, customer, job_id) values ($1, 'ZZ-QB-DUP', 'ZZ Diner', $2)", [run, dup]);
+    assert.deepEqual(find(await P.loadPulls(db.sql, countId), "service", keeper).map((p) => p.billed), [true]);
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("a loose line on a ticket with only a scheduled date is dated like a pull (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const { countId } = await started(db, ["Houston parts room"]);
+    const [{ id }] = await db.query(
+      "insert into service_jobs (kind, call_id, customer, wo, status, scheduled, technician) values ('service', 'C-SCH', 'ZZ Diner', 'WO-SCH', 'Open', '2026-12-12', 'Ryan Gloria') returning id",
+    );
+    await db.query("insert into ticket_charges (job_id, item, qty, rate, kind) values ($1, 'PARTS : NOT-A-PART-7', 1, 10, 'part')", [id]);
+    const [{ id: gone }] = await db.query(
+      "insert into service_jobs (kind, call_id, customer, wo, status, received, technician) values ('service', 'C-CAN', 'ZZ Diner', 'WO-CAN', 'Cancelled', '2026-12-12', 'Ryan Gloria') returning id",
+    );
+    await db.query("insert into ticket_charges (job_id, item, qty, rate, kind) values ($1, 'PARTS : NOT-A-PART-8', 1, 10, 'part')", [gone]);
+    const loose = await P.loadUnmatchedPulls(db.sql, countId);
+    assert.deepEqual(
+      loose.map((l) => [l.refId, l.pullDay]),
+      [[Number(id), "2026-12-12"]],
+      "no received date: its scheduled day; a cancelled ticket isn't listed",
+    );
+  } finally {
+    await db.pg.close();
+  }
+});

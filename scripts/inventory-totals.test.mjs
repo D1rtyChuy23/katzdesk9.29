@@ -83,7 +83,9 @@ test("flags at 100+ and 10×", () => {
   assert.deepEqual(flags(3, 30), ["Changed 10× or by 100+"]);
   assert.deepEqual(flags(29, 3), []);
   assert.deepEqual(flags(40, 150), ["Changed 10× or by 100+"], "down by 110");
-  assert.deepEqual(flags(0, 12), [], "an empty bin against a small workbook number isn't 10×");
+  assert.deepEqual(flags(0, 9), [], "an empty bin against a small workbook number isn't 10×");
+  assert.deepEqual(flags(0, 40), ["Changed 10× or by 100+"], "40 on the workbook, 0 on the shelf (review, 12/2)");
+  assert.deepEqual(flags(15, 0), ["Changed 10× or by 100+"], "and the other way");
   assert.deepEqual(flags(0, 120), ["Changed 10× or by 100+"]);
 });
 
@@ -162,4 +164,11 @@ test("blank lines are placed on items like counted ones", () => {
     { sheetId: 3, partId: 20 },
     { sheetId: 3, partId: 21 },
   ]);
+});
+
+test("a number below 0 is flagged (review, 12/2)", () => {
+  const t = only(T.countTotals([line({ qty: 0 })], [pull({ qty: 2, billed: true, when: "after" })], noLease, new Map()));
+  assert.equal(t.enter, -2);
+  assert.ok(t.flags.includes("Below 0 — check"));
+  assert.ok(!only(T.countTotals([line({ qty: 3 })], [], noLease, new Map())).flags.includes("Below 0 — check"));
 });

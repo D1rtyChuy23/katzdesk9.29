@@ -81,7 +81,12 @@ export async function snapshotLeaseLoan(sql: Query, countId: number): Promise<vo
 
 /** A closed count's frozen Lease / Loan, or the live one while it's open. */
 export async function leaseLoanFor(sql: Query, countId: number): Promise<LeaseLoan> {
-  const c = (await sql.query<{ status: string }>("select status from inventory_counts where id = $1", [countId]))[0];
+  const c = (
+    await sql.query<{ status: string; closed_at: string | null }>(
+      `select status, to_char(closed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as closed_at from inventory_counts where id = $1`,
+      [countId],
+    )
+  )[0];
   if (!c) throw new Error("That count isn't there.");
   if (c.status !== "closed") return leaseLoanNow(sql);
   const rows = await sql.query<{
@@ -103,5 +108,7 @@ export async function leaseLoanFor(sql: Query, countId: number): Promise<LeaseLo
     else if (r.problem === "not_set") out.notSet.push(where);
     else if (r.billing_item_id != null) out.byItem.set(Number(r.billing_item_id), (out.byItem.get(Number(r.billing_item_id)) ?? 0) + Number(r.units));
   }
+  // A close with no Lease / Loan units froze nothing, but it still froze then (review, 12/2).
+  out.asOf ??= c.closed_at;
   return out;
 }

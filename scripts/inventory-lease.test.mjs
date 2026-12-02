@@ -126,3 +126,17 @@ test("the snapshot freezes it", async () => {
     await db.pg.close();
   }
 });
+
+test("a closed count with no Lease / Loan units still says when it froze (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const [{ id: countId }] = await db.query(
+      "insert into inventory_counts (name, opened_by, status, closed_at, closed_by) values ('2026 Year-End', 'boss', 'closed', '2026-12-31 16:00:00-06', 'boss') returning id",
+    );
+    const ll = await L.leaseLoanFor(db.sql, countId);
+    assert.equal(ll.byItem.size, 0);
+    assert.equal(ll.asOf, "2026-12-31T22:00:00.000Z", "the close, not \"read live\"");
+  } finally {
+    await db.pg.close();
+  }
+});
