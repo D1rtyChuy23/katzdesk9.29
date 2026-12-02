@@ -412,7 +412,7 @@ export const PM_LISTS: AccountList[] = [
   { key: "earlierPms", label: "Earlier PMs (for intervals)", table: "pm_jobs", match: "lower", where: "(t.completed_at is not null or t.status = 'Completed')" },
   {
     key: "openPms",
-    label: "Open PMs (Runbook Readiness)",
+    label: "Open PMs (what Runbook Readiness checks)",
     table: "pm_jobs",
     match: "lower",
     where: `${openPmSql("t")} and ${notWalkInSql("t.customer")}`,

@@ -186,3 +186,9 @@ test("Link Check's PMs side by side", async () => {
   const again = (await readByIdFor(sql, "zz-admin")).areas.find((a) => a.area === "pms").lists.find((x) => x.key === "openPms");
   assert.deepEqual([again.byName, again.byId], [1, 1]);
 });
+
+test("Link Check names the open PMs as what Runbook Readiness checks (12/1)", async () => {
+  const { PM_LISTS } = await import("../src/lib/ops/read-by-id.ts");
+  const open = PM_LISTS.find((l) => l.key === "openPms");
+  assert.equal(open.label, "Open PMs (what Runbook Readiness checks)");
+});
