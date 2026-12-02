@@ -57,21 +57,25 @@ export async function leaseLoanNow(sql: Query): Promise<LeaseLoan> {
   return out;
 }
 
-/** Freezes Lease / Loan on the count, replacing any earlier snapshot (a count closed again takes a new one). */
-export async function snapshotLeaseLoan(sql: Query, countId: number): Promise<void> {
-  const ll = await leaseLoanNow(sql);
-  const rows = [
+/** Lease / Loan as `inventory_lease_snapshot` rows, JSON for `jsonb_to_recordset($n::jsonb) as ${LEASE_SNAPSHOT_RECORD}`. */
+export function leaseSnapshotJson(ll: LeaseLoan): string {
+  return JSON.stringify([
     ...[...ll.byItem].map(([billing_item_id, units]) => ({ billing_item_id, units, problem: null, account: null, model: null, serial: null, part_number: null })),
     ...ll.cantPlace.map((u) => ({ billing_item_id: null, units: 1, problem: "cant_place", account: u.account, model: u.model, serial: u.serial, part_number: u.partNumber })),
     ...ll.notSet.map((u) => ({ billing_item_id: null, units: 1, problem: "not_set", account: u.account, model: u.model, serial: u.serial, part_number: null })),
-  ];
+  ]);
+}
+export const LEASE_SNAPSHOT_RECORD = "r(billing_item_id int, units int, problem text, account text, model text, serial text, part_number text)";
+
+/** Freezes Lease / Loan on the count, replacing any earlier snapshot (a count closed again takes a new one). */
+export async function snapshotLeaseLoan(sql: Query, countId: number): Promise<void> {
   // One statement: the old snapshot goes and the new one comes in together.
   await sql.query(
     `with gone as (delete from inventory_lease_snapshot where count_id = $1)
      insert into inventory_lease_snapshot (count_id, billing_item_id, units, problem, account, model, serial, part_number)
      select $1, r.billing_item_id, r.units, r.problem, r.account, r.model, r.serial, r.part_number
-       from jsonb_to_recordset($2::jsonb) as r(billing_item_id int, units int, problem text, account text, model text, serial text, part_number text)`,
-    [countId, JSON.stringify(rows)],
+       from jsonb_to_recordset($2::jsonb) as ${LEASE_SNAPSHOT_RECORD}`,
+    [countId, leaseSnapshotJson(await leaseLoanNow(sql))],
   );
 }
 
