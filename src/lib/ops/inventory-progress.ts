@@ -108,7 +108,7 @@ export async function reopenCount(sql: Sql, userId: string, input: { countId: nu
 }
 
 /** Each location's count span, in the count's location order, then any other sheet location. */
-async function locationSpans(sql: Sql, countId: number): Promise<LocationSpan[]> {
+export async function locationSpans(sql: Sql, countId: number): Promise<LocationSpan[]> {
   const c = (await sql.query<{ locations: unknown }>("select locations from inventory_counts where id = $1", [countId]))[0];
   const rows = await sql.query<{ location: string; first: string | null; last_count: string | null; all_done: boolean; last_done: string | null }>(
     `select s.location, ${ISO("min(l.counted_at)")} as first, ${ISO("max(l.counted_at)")} as last_count,
@@ -160,7 +160,7 @@ async function lineFlags(sql: Sql, countId: number): Promise<LineFlag[]> {
 }
 
 /** Machine models on this count with no item yet: their machines don't count toward any item until one is set. */
-async function needsItem(sql: Sql, countId: number): Promise<ModelRow[]> {
+export async function needsItem(sql: Sql, countId: number): Promise<ModelRow[]> {
   const rows = await sql.query<{ model: string; machines: number }>(
     `select min(m.model) as model, count(*)::int as machines
        from (select btrim(coalesce(a.model, l.machine_model, l.found_model)) as model
