@@ -74,3 +74,17 @@ export function machineEventText(kind: string, from: MachineState | null, to: Ma
   if (kind === "gone") return VERB.gone!;
   return `${VERB[kind] ?? kind}: ${machineStatusText(to)}`;
 }
+
+/** Each status, for counts (Link Check). */
+export const MACHINE_STATUS_LABEL: Record<string, string> = {
+  account: "at an account",
+  job: "pulled for a job",
+  rebuild: "on a rebuild",
+  stock: "in stock",
+  sold: "sold",
+  retired: "retired",
+  removed: "removed",
+  none: "no record left",
+  merged: "merged",
+  "not set": "not set",
+};

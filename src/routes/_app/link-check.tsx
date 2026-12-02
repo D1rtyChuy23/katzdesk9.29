@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getLinkCheck, type NameLinkReport, type NameSample } from "@/lib/ops/link-check";
 import { notLoadedText } from "@/lib/ops/load-problem";
+import { MACHINE_STATUS_LABEL } from "@/lib/ops/machine-status";
 import { getReadById, listGapText, setReadById, sweepReadIds, type IdFix, type ListDiff, type ReadByIdArea } from "@/lib/ops/read-by-id";
 
 export const Route = createFileRoute("/_app/link-check")({ component: Page });
@@ -189,6 +190,31 @@ function Page() {
                   {r.machines.machines.offSerial ? (
                     <span className="font-medium text-amber-700 dark:text-amber-400"> · {fmt(r.machines.machines.offSerial)} on a machine with another serial</span>
                   ) : null}
+                </li>
+              ) : null}
+              {r.machines.machineStatus ? (
+                <li data-testid="link-check-machine-status">
+                  {/* Phase M4: each machine's stored status, and whether it still matches its records. */}
+                  Machine status: {r.machines.machineStatus.byStatus.map((b) => `${MACHINE_STATUS_LABEL[b.status] ?? b.status} ${fmt(b.n)}`).join(" · ")}
+                  {r.machines.machineStatus.alsoInWarehouse ? ` · ${fmt(r.machines.machineStatus.alsoInWarehouse)} on an account and also in the warehouse` : ""}
+                  {" · "}
+                  {r.machines.machineStatus.different ? (
+                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                      {fmt(r.machines.machineStatus.different)} stored status{r.machines.machineStatus.different === 1 ? "" : "es"} differ from their records (machines{" "}
+                      {r.machines.machineStatus.differentSamples.map((id, i) => (
+                        <span key={id}>
+                          {i ? ", " : ""}
+                          <Link to="/machines/$machineId" params={{ machineId: String(id) }} className="underline underline-offset-2">
+                            #{id}
+                          </Link>
+                        </span>
+                      ))}
+                      {r.machines.machineStatus.different > r.machines.machineStatus.differentSamples.length ? ", …" : ""})
+                    </span>
+                  ) : (
+                    "✓ every stored status matches its records"
+                  )}
+                  {` · ${fmt(r.machines.machineStatus.events)} status events`}
                 </li>
               ) : null}
               <li>

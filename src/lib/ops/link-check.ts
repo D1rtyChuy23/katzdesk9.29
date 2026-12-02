@@ -215,6 +215,17 @@ export type MachineReport = {
     unlinked: { account: number; retired: number; warehouse: number };
     offSerial: number;
   };
+  /**
+   * Each machine's stored status (phase M4, 0151), when it's there. different: machines whose stored state isn't what
+   * their records say now (should be 0; a save the triggers missed shows here), with up to 10 of their ids.
+   */
+  machineStatus?: {
+    byStatus: { status: string; n: number }[];
+    alsoInWarehouse: number;
+    different: number;
+    differentSamples: number[];
+    events: number;
+  };
   links: { rebuildMachinesNoAsset: number; rebuildMachinesMissingAsset: number; modulesMissingUnit: number; ticketUnits: number; inspectionUnits: number };
   /**
    * The rows that name one of a machine's records, with the machine itself (phase M2), when they have the column.
@@ -401,6 +412,21 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
         )
       )[0]!
     : null;
+  // Phase M4: the stored status, and how many disagree with a fresh read of their records.
+  const statusRow =
+    machineTable && has("machines", "state")
+      ? (
+          await sql.query<{ by_status: { status: string; n: number }[] | null; also: number; different: number; samples: number[] | null; events: number }>(
+            `with fresh as (select id, state, katz_machine_state(id) as now from machines)
+             select (select json_agg(json_build_object('status', st, 'n', n) order by n desc, st)
+                       from (select coalesce(status, 'not set') as st, count(*)::int as n from machines group by 1) s) as by_status,
+                    (select count(*) from machines where state ->> 'also_in_warehouse' = 'true')::int as also,
+                    (select count(*) from fresh where state is distinct from now)::int as different,
+                    (select array_agg(id order by id) from (select id from fresh where state is distinct from now order by id limit 10) x) as samples,
+                    (select count(*) from machine_events)::int as events`,
+          )
+        )[0]!
+      : null;
   const links = {
     rebuildMachinesNoAsset: has("rebuild_machines", "asset_id") ? await count(sql, "select count(*)::int as n from rebuild_machines where asset_id is null") : 0,
     rebuildMachinesMissingAsset: has("rebuild_machines", "asset_id")
@@ -501,6 +527,17 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
               expected: n(machineRow.distinct_keys) + n(machineRow.no_serial),
               unlinked: { account: n(machineRow.unlinked_account), retired: n(machineRow.unlinked_retired), warehouse: n(machineRow.unlinked_warehouse) },
               offSerial: n(machineRow.off_serial),
+            },
+          }
+        : {}),
+      ...(statusRow
+        ? {
+            machineStatus: {
+              byStatus: (statusRow.by_status ?? []).map((b) => ({ status: b.status, n: Number(b.n) })),
+              alsoInWarehouse: n(statusRow.also),
+              different: n(statusRow.different),
+              differentSamples: (statusRow.samples ?? []).map(Number),
+              events: n(statusRow.events),
             },
           }
         : {}),
