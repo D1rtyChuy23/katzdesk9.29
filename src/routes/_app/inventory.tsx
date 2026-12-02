@@ -1,16 +1,21 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClipboardList, Upload } from "lucide-react";
+import { ClipboardList, Download, Lock, LockOpen, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { SheetPlan } from "@/lib/ops/inventory";
+import { downloadBase64 } from "@/components/desk/export-dialog";
+import { HOUSTON, renameTechLocations, type SheetPlan } from "@/lib/ops/inventory";
+import { locationKey } from "@/lib/ops/billing-rules";
 import { SITE_LABEL } from "@/lib/ops/warehouse";
 import { bookTabs, parseStockWorkbook, type SeedProblem, type SeedRow } from "@/lib/ops/inventory-seed";
 import { getInventory, searchInventoryItems, setInventoryLocations, startInventoryCount, type InventoryState, type SheetSummary } from "@/lib/ops/inventory-api";
 import { getInventoryModels, setInventoryModel, type ModelRow } from "@/lib/ops/inventory-models";
 import { applyInventorySeed, previewInventorySeed, type SeedPreview } from "@/lib/ops/inventory-seed-api";
+import { closeInventoryCount, getInventoryProgress, reopenInventoryCount, type Progress } from "@/lib/ops/inventory-progress";
+import { exportInventoryCount } from "@/lib/ops/inventory-export";
+import type { BillFirstRow } from "@/lib/ops/inventory-pulls";
 
 export const Route = createFileRoute("/_app/inventory")({ component: Page });
 
@@ -40,8 +45,11 @@ function Page() {
         <OpenCount state={s} />
       ) : s.canAdmin ? (
         <div className="mt-6 grid gap-8">
-          {/* Tie models first, so the parts room starts without the items counted on the equipment sheets (12/1). */}
+          {s.count ? <LastCount state={s} /> : null}
+          {/* Tie models first, so the parts room starts without the items counted on the equipment sheets (12/1); the
+              locations shape the sheets, so they're set here too, before the start (review, 12/1). */}
           <ModelsSection />
+          <LocationsSection state={s} />
           <StartCount state={s} />
         </div>
       ) : (
@@ -68,7 +76,6 @@ function StartCount({ state }: { state: InventoryState }) {
   return (
     <section className="max-w-2xl rounded-md border p-4" data-testid="inventory-start">
       <h2 className="text-lg font-medium">Start a count</h2>
-      {state.count ? <p className="text-sm text-muted-foreground">Last count: {state.count.name}, closed {when(state.count.closedAt)}.</p> : null}
       <label className="mt-3 block text-sm font-medium">
         Name
         <Input value={name} onChange={(e) => setName(e.target.value)} className="mt-1 max-w-xs" />
@@ -206,9 +213,10 @@ function OpenCount({ state }: { state: InventoryState }) {
       </section>
       {state.canAdmin ? (
         <>
+          <ProgressSection countId={state.count!.id} />
+          <CloseSection countId={state.count!.id} name={state.count!.name} />
           <SeedSection countId={state.count!.id} />
           <ModelsSection />
-          <LocationsSection state={state} />
         </>
       ) : null}
     </div>
@@ -306,7 +314,7 @@ function ModelsSection() {
   const rows = q.data ?? [];
   const needs = rows.filter((r) => r.itemId == null);
   return (
-    <section className="max-w-2xl" data-testid="inventory-models">
+    <section className="max-w-2xl scroll-mt-4" id="inventory-models" data-testid="inventory-models">
       <h2 className="text-lg font-medium">Warehouse models → NetSuite items</h2>
       <p className="text-sm text-muted-foreground">Warehouse machines are kept by model. Tie each model to its item once; a model with no item isn't totalled.</p>
       {/* Folded: about 90 models would push the rest of the page down (12/1). */}
@@ -375,17 +383,23 @@ function ModelRowView({ row, busy, onSet }: { row: ModelRow; busy: boolean; onSe
 
 function LocationsSection({ state }: { state: InventoryState }) {
   const qc = useQueryClient();
-  const [locations, setLocations] = useState(state.settings.locations.join("\n"));
+  const saved = state.settings.locations;
+  const [locations, setLocations] = useState(saved.join("\n"));
   const [techLocations, setTechLocations] = useState<Record<string, string>>(state.settings.techLocations);
   const techs = state.plans.filter((p) => p.kind === "vehicle" && p.tech).map((p) => p.tech!);
   const list = locations
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
+  // A renamed line carries its techs along; a tech whose location is gone is asked for (review, 12/1).
+  const moved = renameTechLocations(saved, list, techLocations);
+  const fallback = list.find((l) => locationKey(l) === locationKey(HOUSTON)) ?? "";
+  const shown = (t: string) => moved.techLocations[t] ?? (moved.unplaced.includes(t) ? "" : fallback);
   const save = useMutation({
-    mutationFn: () => setInventoryLocations({ data: { locations: list, techLocations } }),
-    onSuccess: () => {
+    mutationFn: () => setInventoryLocations({ data: { locations: list, techLocations: moved.techLocations } }),
+    onSuccess: (s) => {
       toast.success("Locations saved.");
+      setTechLocations(s.techLocations);
       void qc.invalidateQueries({ queryKey: ["inventory"] });
     },
     onError: (e) => toast.error(errText(e)),
@@ -393,18 +407,22 @@ function LocationsSection({ state }: { state: InventoryState }) {
   return (
     <section className="max-w-2xl" data-testid="inventory-locations">
       <h2 className="text-lg font-medium">Locations</h2>
-      <p className="text-sm text-muted-foreground">The stock groups counts add up under, until NetSuite has them. One per line. Each tech's vehicle counts under one.</p>
+      <p className="text-sm text-muted-foreground">
+        The stock groups counts add up under, until NetSuite has them. One per line. Each tech's vehicle counts under one; a tech not set counts under {HOUSTON}. A
+        count keeps the locations it started with.
+      </p>
       <textarea className="mt-2 h-24 w-full max-w-xs rounded-md border bg-background p-2 text-sm" value={locations} onChange={(e) => setLocations(e.target.value)} aria-label="Locations" />
       <ul className="mt-2 grid gap-1">
         {techs.map((t) => (
-          <li key={t} className="flex items-center gap-2 text-sm">
+          <li key={t} className="flex flex-wrap items-center gap-2 text-sm">
             <span className="w-44">{t}</span>
             <select
               className="h-9 rounded-md border bg-background px-2"
-              value={techLocations[t] ?? list[0] ?? ""}
-              onChange={(e) => setTechLocations((m) => ({ ...m, [t]: e.target.value }))}
+              value={shown(t)}
+              onChange={(e) => setTechLocations({ ...moved.techLocations, [t]: e.target.value })}
               aria-label={`${t} location`}
             >
+              {!shown(t) ? <option value="">Pick a location</option> : null}
               {list.map((l) => (
                 <option key={l}>{l}</option>
               ))}
@@ -412,9 +430,244 @@ function LocationsSection({ state }: { state: InventoryState }) {
           </li>
         ))}
       </ul>
-      <Button type="button" size="sm" className="mt-2" disabled={save.isPending} onClick={() => save.mutate()}>
+      {moved.unplaced.length ? <p className="mt-2 text-sm text-amber-700">Pick a location for {moved.unplaced.join(", ")}: theirs isn't on the list any more.</p> : null}
+      <Button type="button" size="sm" className="mt-2" disabled={save.isPending || moved.unplaced.length > 0 || !list.length} onClick={() => save.mutate()}>
         Save locations
       </Button>
+    </section>
+  );
+}
+
+const RECORD_PAGE = { service: "/service", tlc: "/tlc", pm: "/pms", install: "/installs", rebuild: "/rebuilds" } as const;
+const RECORD_LABEL: Record<string, string> = { service: "Service", tlc: "TLC", pm: "PM", install: "Install", rebuild: "Rebuild" };
+const shortDay = (iso: string | null) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "No date");
+
+async function download(countId: number, setBusy: (b: boolean) => void) {
+  setBusy(true);
+  try {
+    const file = await exportInventoryCount({ data: { countId } });
+    downloadBase64(file.filename, file.mime, file.base64);
+  } catch (e) {
+    toast.error(errText(e));
+  } finally {
+    setBusy(false);
+  }
+}
+
+/** The admin's view while the count runs: how far each sheet and location is, and what to check before closing. */
+function ProgressSection({ countId }: { countId: number }) {
+  const q = useQuery({ queryKey: ["inventory", "progress", countId], queryFn: () => getInventoryProgress({ data: { countId } }) });
+  const p = q.data;
+  return (
+    <>
+      <section className="max-w-3xl" data-testid="inventory-progress">
+        <h2 className="text-lg font-medium">Progress</h2>
+        {q.isError ? <p className="text-sm text-destructive">{errText(q.error)}</p> : null}
+        {!p ? (
+          q.isError ? null : <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <ProgressBody p={p} />
+        )}
+      </section>
+      <BillFirstSection rows={p?.billTheseFirst ?? null} labels={p?.partLabels ?? {}} />
+    </>
+  );
+}
+
+function ProgressBody({ p }: { p: Progress }) {
+  const done = p.sheets.filter((s) => s.done).length;
+  const counted = p.sheets.reduce((a, s) => a + s.counted, 0);
+  const lines = p.sheets.reduce((a, s) => a + s.lines, 0);
+  const sheetName = new Map(p.sheets.map((s) => [s.id, s.name]));
+  return (
+    <div className="mt-1 grid gap-3 text-sm">
+      <p>
+        {done} of {p.sheets.length} sheets done · {counted} of {lines} lines counted
+      </p>
+      <ul className="divide-y rounded-md border">
+        {p.locationSpans.map((l) => (
+          <li key={l.location} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+            <span className="min-w-40 font-medium">{l.location}</span>
+            <span className="text-muted-foreground">{l.first ? `${when(l.first)} → ${when(l.last)} · ${l.days} days` : "Not started"}</span>
+            {l.flagged ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">Counted over more than 2 days</span> : null}
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-muted-foreground">Each location is counted in one stretch: hold its receiving, van restocks and machines leaving until its sheets are Done.</p>
+      {p.flags.length ? (
+        <details className="rounded-md border">
+          <summary className="cursor-pointer px-3 py-2 font-medium text-amber-700">{p.flags.length === 1 ? "1 line" : `${p.flags.length} lines`} to check</summary>
+          <ul className="divide-y border-t">
+            {p.flags.map((f) => (
+              <li key={`${f.lineId}:${f.text}`} className="px-3 py-2">
+                <Link to="/inventory/$sheetId" params={{ sheetId: String(f.sheetId) }} className="underline underline-offset-2">
+                  {sheetName.get(f.sheetId) ?? "Sheet"}
+                </Link>{" "}
+                · {f.item}: {f.text}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {p.needsItem.length ? (
+        <p className="text-amber-700">
+          Needs an item: {p.needsItem.length === 1 ? "1 machine model" : `${p.needsItem.length} machine models`} (
+          {p.needsItem
+            .slice(0, 5)
+            .map((m) => m.model)
+            .join(", ")}
+          {p.needsItem.length > 5 ? `, and ${p.needsItem.length - 5} more` : ""}) {p.needsItem.length === 1 ? "isn't" : "aren't"} in any total yet.{" "}
+          <a href="#inventory-models" className="underline underline-offset-2">
+            Tie them below
+          </a>
+          .
+        </p>
+      ) : null}
+      {p.cantPlace.length || p.notSet.length ? (
+        <details className="rounded-md border">
+          <summary className="cursor-pointer px-3 py-2">
+            Lease / Loan: {p.cantPlace.length} Can't place · {p.notSet.length} Ownership not set
+          </summary>
+          <p className="border-t px-3 pt-2 text-xs text-muted-foreground">
+            Loaned and leased account machines go into the number to enter. These aren't counted until their Part # or ownership is fixed on the account.
+          </p>
+          <ul className="px-3 py-2">
+            {p.cantPlace.map((u, i) => (
+              <li key={`c${i}`}>
+                Can't place: {u.account} · {u.model}
+                {u.serial ? ` · SN ${u.serial}` : ""} · {u.partNumber ? `Part # ${u.partNumber} isn't one item` : "no Part #"}
+              </li>
+            ))}
+            {p.notSet.map((u, i) => (
+              <li key={`n${i}`}>
+                Ownership not set: {u.account} · {u.model}
+                {u.serial ? ` · SN ${u.serial}` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/** Tickets and records with parts off the shelf and no NetSuite invoice yet: billing them first makes the count truer. */
+function BillFirstSection({ rows, labels }: { rows: BillFirstRow[] | null; labels: Record<number, string> }) {
+  return (
+    <section className="max-w-3xl" data-testid="inventory-bill-first">
+      <h2 className="text-lg font-medium">Bill these first</h2>
+      <p className="text-sm text-muted-foreground">
+        Parts off the shelf on a bill with no NetSuite invoice yet. Until each one's invoice comes back through Billing Backfill, its parts are added back to the number to
+        enter.
+      </p>
+      {rows == null ? null : !rows.length ? (
+        <p className="mt-2 text-sm text-muted-foreground">Nothing to bill: every pull has a NetSuite invoice.</p>
+      ) : (
+        <ul className="mt-2 divide-y rounded-md border text-sm">
+          {rows.map((r) => (
+            <li key={`${r.type}:${r.refId}`} className="grid gap-0.5 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-x-3">
+                <span className="w-16 text-muted-foreground tabular-nums">{shortDay(r.pullDay)}</span>
+                <RecordLink row={r} />
+                <span className="min-w-0 flex-1 break-words">{r.customer}</span>
+                <span className="text-muted-foreground">
+                  {[r.tech, r.location].filter(Boolean).join(" · ")}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">{r.parts.map((x) => `${labels[x.partId] ?? `#${x.partId}`} × ${x.qty}`).join("; ")}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function RecordLink({ row }: { row: BillFirstRow }) {
+  const label = `${RECORD_LABEL[row.type] ?? row.type} ${row.label ?? `#${row.refId}`}`;
+  const target = linkTarget(row.type);
+  if (!target) return <span className="font-medium">{label}</span>;
+  return (
+    <Link to={target.to} search={{ open: row.refId }} className="font-medium underline underline-offset-2">
+      {label}
+    </Link>
+  );
+}
+
+function linkTarget(type: string): { to: (typeof RECORD_PAGE)[keyof typeof RECORD_PAGE] } | null {
+  const to = RECORD_PAGE[type as keyof typeof RECORD_PAGE];
+  return to ? { to } : null;
+}
+
+/** Close and download (Admin). Closing freezes every sheet and Lease / Loan; it can be reopened. */
+function CloseSection({ countId, name }: { countId: number; name: string }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const close = useMutation({
+    mutationFn: () => closeInventoryCount({ data: { countId } }),
+    onSuccess: () => {
+      toast.success("The count is closed.");
+      void qc.invalidateQueries({ queryKey: ["inventory"] });
+    },
+    onError: (e) => toast.error(errText(e)),
+  });
+  return (
+    <section className="max-w-2xl rounded-md border p-4" data-testid="inventory-close">
+      <h2 className="text-lg font-medium">Close and download</h2>
+      <p className="text-sm text-muted-foreground">
+        Run Billing Backfill before downloading the numbers to enter: KatzDesk only knows a bill posted once its invoice comes back. The download can be taken any time;
+        it reads billing as it is when it's built.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void download(countId, setBusy)}>
+          <Download className="size-4" /> {busy ? "Building the file…" : "Download the count (Excel)"}
+        </Button>
+        <Button
+          type="button"
+          disabled={close.isPending}
+          onClick={() => {
+            if (window.confirm(`Close ${name}? Every sheet becomes read-only and Lease / Loan is frozen. You can reopen it.`)) close.mutate();
+          }}
+        >
+          <Lock className="size-4" /> Close the count
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+/** The last count, closed: its file stays a click away, and it can be reopened. */
+function LastCount({ state }: { state: InventoryState }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const c = state.count!;
+  const reopen = useMutation({
+    mutationFn: () => reopenInventoryCount({ data: { countId: c.id } }),
+    onSuccess: () => {
+      toast.success("The count is open again.");
+      void qc.invalidateQueries({ queryKey: ["inventory"] });
+    },
+    onError: (e) => toast.error(errText(e)),
+  });
+  return (
+    <section className="max-w-2xl rounded-md border p-4" data-testid="inventory-close">
+      <h2 className="text-lg font-medium">{c.name}</h2>
+      <p className="text-sm text-muted-foreground">Closed {when(c.closedAt)}. Every sheet is read-only.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void download(c.id, setBusy)}>
+          <Download className="size-4" /> {busy ? "Building the file…" : "Download the count (Excel)"}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={reopen.isPending}
+          onClick={() => {
+            if (window.confirm(`Reopen ${c.name}? Its sheets can be counted again; the next close takes a new Lease / Loan snapshot.`)) reopen.mutate();
+          }}
+        >
+          <LockOpen className="size-4" /> Reopen
+        </Button>
+      </div>
     </section>
   );
 }

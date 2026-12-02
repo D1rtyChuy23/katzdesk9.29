@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -38,6 +38,17 @@ function SheetPage() {
   // Lines counted so far, kept as saves come back, so the header stays right without reloading the whole sheet.
   const [counted, setCounted] = useState<Map<number, boolean>>(new Map());
   useEffect(() => setCounted(new Map((q.data?.lines ?? []).map((l) => [l.id, l.qty != null || l.state != null]))), [q.data?.lines]);
+  // Lines with work not saved yet: Done waits for them, so a sheet never reads Done over a line that didn't save (12/1).
+  const [pending, setPending] = useState<Set<number>>(new Set());
+  const onStatus = useCallback((lineId: number, isPending: boolean) => {
+    setPending((p) => {
+      if (p.has(lineId) === isPending) return p;
+      const next = new Set(p);
+      if (isPending) next.add(lineId);
+      else next.delete(lineId);
+      return next;
+    });
+  }, []);
 
   const data = q.data;
   const closed = !!data?.sheet.closed || !data?.canCount;
@@ -102,6 +113,7 @@ function SheetPage() {
                     closed={closed}
                     partsRoom={sheet.kind === "parts"}
                     inputRef={(el) => (inputs.current[i] = el)}
+                    onStatus={onStatus}
                     onNext={() => inputs.current.slice(i + 1).find(Boolean)?.focus()}
                     onSave={(input) => saveInventoryLine({ data: input })}
                     onRemove={async (lineId) => {
@@ -132,10 +144,22 @@ function SheetPage() {
 
       {!closed ? (
         <div className="mt-6 flex flex-wrap gap-2">
-          <Button type="button" className="h-11" variant={sheet.done ? "outline" : "default"} disabled={done.isPending} onClick={() => done.mutate(!sheet.done)} data-testid="inventory-done">
+          <Button
+            type="button"
+            className="h-11"
+            variant={sheet.done ? "outline" : "default"}
+            disabled={done.isPending || (!sheet.done && pending.size > 0)}
+            onClick={() => done.mutate(!sheet.done)}
+            data-testid="inventory-done"
+          >
             <Check className="size-4" />
             {sheet.done ? "Not done yet" : "Mark this sheet done"}
           </Button>
+          {!sheet.done && pending.size > 0 ? (
+            <p className="w-full text-sm text-muted-foreground" role="status">
+              {pending.size === 1 ? "1 line is" : `${pending.size} lines are`} not saved yet. Done waits until every line reads Saved; tap "Not saved" to retry.
+            </p>
+          ) : null}
         </div>
       ) : null}
 

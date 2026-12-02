@@ -95,3 +95,60 @@ test("the admin page: start, sheets by location, seed, model to item", () => {
   assert.match(routes, /'\/inventory\/\$sheetId': typeof/);
   assert.match(src("src/routes/_app/parts.tsx"), /to="\/inventory"/);
 });
+
+test("the admin page, part 2: progress, Bill these first, close and export", () => {
+  const page = src("src/routes/_app/inventory.tsx");
+  for (const id of ["inventory-progress", "inventory-bill-first", "inventory-close"]) assert.match(page, new RegExp(`data-testid="${id}"`), id);
+  for (const s of ["Bill these first", "Close the count", "Download the count (Excel)", "Reopen", "Counted over more than 2 days", "Needs an item", "Can't place"]) {
+    assert.ok(page.includes(s), s);
+  }
+  assert.match(page, /window\.confirm\(/, "closing asks first");
+  assert.match(page, /exportInventoryCount\(/);
+  assert.match(page, /downloadBase64\(/);
+  assert.match(page, /service: "\/service", tlc: "\/tlc", pm: "\/pms", install: "\/installs", rebuild: "\/rebuilds"/, "each record on Bill these first links to its page");
+  assert.match(page, /search=\{\{ open: /);
+});
+
+test("locations are set up before a count starts (review, 12/1)", () => {
+  const page = src("src/routes/_app/inventory.tsx");
+  assert.match(page, /<ModelsSection \/>\s*<LocationsSection state=\{s\} \/>\s*<StartCount/, "on the setup screen, where they shape the sheets");
+  const open = page.slice(page.indexOf("function OpenCount"), page.indexOf("function SeedSection"));
+  assert.doesNotMatch(open, /<LocationsSection/, "an open count's sheets already have their locations");
+  assert.match(page, /renameTechLocations\(/);
+});
+
+test("renaming a location carries each tech along; a removed one asks (review, 12/1)", () => {
+  const saved = ["Houston - WH", "Dallas WH", "San Antonio WH"];
+  const techs = { "Bill McKinley": "Dallas WH", "Lance Oden": "San Antonio WH" };
+  assert.deepEqual(I.renameTechLocations(saved, saved, techs), { techLocations: techs, unplaced: [] });
+  assert.deepEqual(I.renameTechLocations(saved, ["Houston - WH", "Dallas - WH", "San Antonio WH"], techs), {
+    techLocations: { "Bill McKinley": "Dallas - WH", "Lance Oden": "San Antonio WH" },
+    unplaced: [],
+  });
+  assert.deepEqual(I.renameTechLocations(saved, ["Houston - WH", "dallas wh", "San Antonio WH"], techs).techLocations["Bill McKinley"], "dallas wh", "spelled as the list spells it");
+  assert.deepEqual(I.renameTechLocations(saved, ["Houston - WH", "San Antonio WH"], techs), {
+    techLocations: { "Lance Oden": "San Antonio WH" },
+    unplaced: ["Bill McKinley"],
+  });
+});
+
+test("Done waits for lines that aren't saved (review, 12/1)", () => {
+  const line = src("src/components/desk/inventory-line.tsx");
+  const sheet = src("src/routes/_app/inventory_.$sheetId.tsx");
+  assert.match(line, /onStatus\?\.\(/);
+  assert.match(sheet, /onStatus=\{/);
+  assert.match(sheet, /not saved yet/);
+  assert.match(sheet, /disabled=\{[^}]*pending\.size/);
+});
+
+test("a box typed back to its saved number isn't left unsaved (local look, 12/2)", () => {
+  let s = I.freshSaveState(5);
+  s = I.lineSaveState(s, { type: "typed", value: "x" });
+  s = I.lineSaveState(s, { type: "typed", value: "5" });
+  assert.equal(I.shouldSend(s, 5, 5), false, "nothing to send");
+  s = I.lineSaveState(s, { type: "kept" });
+  assert.deepEqual([s.value, s.dirty, s.status], ["5", false, "idle"], "so Done doesn't wait on it");
+  let f = I.lineSaveState(I.freshSaveState(5), { type: "typed", value: "6" });
+  f = I.lineSaveState(f, { type: "sent", seq: 1 });
+  assert.equal(I.lineSaveState(f, { type: "kept" }).dirty, true, "never while a save is out");
+});
