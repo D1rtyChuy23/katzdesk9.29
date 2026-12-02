@@ -28,6 +28,8 @@ export type ItemTotal = {
   takeOff: number;
   enter: number;
   flags: string[];
+  /** Sheets with a line for this item that nobody counted (blank, not 0). */
+  notCountedOn: number[];
 };
 
 export const FLAGS = {
@@ -36,6 +38,8 @@ export const FLAGS = {
   changed: "Changed 10× or by 100+",
   twoKinds: "Counted on parts room and equipment sheets",
   notCounted: "Not counted on any sheet",
+  /** Followed by the sheet names: "Not counted on: Houston parts room". */
+  partly: "Not counted on: ",
 } as const;
 
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -54,16 +58,25 @@ export function changedALot(qty: number, was: number): boolean {
   return Math.max(qty, was) >= 10 * Math.min(qty, was);
 }
 
+export type UncountedLine = { sheetId: number; partId: number };
+
 /**
- * Per item: every item with a counted line, a pull that changes its number, or Lease / Loan units. `workbook` holds the
- * workbook's last number per line, keyed `${sheetId}:${partId}`.
+ * Per item: every item with a counted line, a line left blank, a pull that changes its number, or Lease / Loan units.
+ * `workbook` holds the workbook's last number per line, keyed `${sheetId}:${partId}`. A blank line adds nothing, but
+ * its item's row names the sheet, so the admin never types a total over a bin nobody counted (review, 12/2).
  */
-export function countTotals(lines: CountedLine[], pulls: Pull[], lease: LeaseLoan, workbook: Map<string, number>): ItemTotal[] {
+export function countTotals(
+  lines: CountedLine[],
+  pulls: Pull[],
+  lease: LeaseLoan,
+  workbook: Map<string, number>,
+  opts: { blanks?: UncountedLine[]; sheetNames?: Record<number, string> } = {},
+): ItemTotal[] {
   const items = new Map<number, ItemTotal & { kinds: Set<SheetKind>; sameDay: boolean; changed: boolean }>();
   const item = (partId: number) => {
     let t = items.get(partId);
     if (!t) {
-      t = { partId, bySheet: {}, byLocation: {}, counted: 0, leaseLoan: 0, addBack: 0, takeOff: 0, enter: 0, flags: [], kinds: new Set(), sameDay: false, changed: false };
+      t = { partId, bySheet: {}, byLocation: {}, counted: 0, leaseLoan: 0, addBack: 0, takeOff: 0, enter: 0, flags: [], notCountedOn: [], kinds: new Set(), sameDay: false, changed: false };
       items.set(partId, t);
     }
     return t;
@@ -76,6 +89,10 @@ export function countTotals(lines: CountedLine[], pulls: Pull[], lease: LeaseLoa
     t.counted += l.qty;
     at(t, l.location).counted += l.qty;
     if (l.qty > 0) t.kinds.add(l.kind);
+  }
+  for (const b of opts.blanks ?? []) {
+    const t = item(b.partId);
+    if (!t.notCountedOn.includes(b.sheetId)) t.notCountedOn.push(b.sheetId);
   }
   for (const [key, was] of workbook) {
     const [sheetId, partId] = key.split(":").map(Number);
@@ -115,7 +132,8 @@ export function countTotals(lines: CountedLine[], pulls: Pull[], lease: LeaseLoa
     if (t.counted >= 100) t.flags.push(FLAGS.big);
     if (t.changed) t.flags.push(FLAGS.changed);
     if (t.kinds.has("parts") && t.kinds.has("equipment")) t.flags.push(FLAGS.twoKinds);
-    if (!counted && (t.addBack || t.takeOff)) t.flags.push(FLAGS.notCounted);
+    if (!counted && (t.addBack || t.takeOff || t.notCountedOn.length)) t.flags.push(FLAGS.notCounted);
+    else if (counted && t.notCountedOn.length) t.flags.push(FLAGS.partly + t.notCountedOn.map((id) => opts.sheetNames?.[id] ?? `sheet ${id}`).join(", "));
     const { kinds: _k, sameDay: _s, changed: _c, ...total } = t;
     out.push(total);
   }
@@ -146,6 +164,17 @@ export function toCountedLines(rows: CountLineRow[], modelItems: Map<string, num
     const partId = r.itemId ?? (r.model ? modelItems.get(r.model.trim().toLowerCase()) : undefined);
     if (partId == null) continue;
     out.push({ sheetId: r.sheetId, location: r.location, kind: r.sheetKind, partId, qty: r.qty });
+  }
+  return out;
+}
+
+/** The lines nobody counted (blank), placed on their item the way `toCountedLines` places counted ones. */
+export function uncountedLines(rows: CountLineRow[], modelItems: Map<string, number>): UncountedLine[] {
+  const out: UncountedLine[] = [];
+  for (const r of rows) {
+    if (r.qty != null || r.stockClass === "not-katz") continue;
+    const partId = r.itemId ?? (r.model ? modelItems.get(r.model.trim().toLowerCase()) : undefined);
+    if (partId != null) out.push({ sheetId: r.sheetId, partId });
   }
   return out;
 }

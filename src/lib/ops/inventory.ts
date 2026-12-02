@@ -42,7 +42,9 @@ export function renameTechLocations(
   for (const [tech, loc] of Object.entries(techLocations)) {
     const same = edited.find((l) => locationKey(l) === locationKey(loc));
     const i = saved.findIndex((l) => locationKey(l) === locationKey(loc));
-    const renamed = i >= 0 && edited.length === saved.length ? edited[i] : undefined;
+    // Carried by position only onto a new name: a line now holding another saved location wasn't renamed (review, 12/2).
+    const atI = i >= 0 && edited.length === saved.length ? edited[i] : undefined;
+    const renamed = atI && !saved.some((l) => locationKey(l) === locationKey(atI)) ? atI : undefined;
     const next = same ?? renamed;
     if (next) out[tech] = next;
     else unplaced.push(tech);

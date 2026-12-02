@@ -6,9 +6,11 @@
  * - Pulls are the KatzDesk uses Parts Usage reads (PART_USES_CTE, sources 1–3, with its de-duplication): a ticket's
  *   Charges, the approved invoice of a PM, install or rebuild, and parts logged on a PM's machines. Only `part` items;
  *   deals and equipment lines aren't pulls. A Service Dept. ticket with no bill is shop work, not a pull.
- * - The pull day is the record's completed date, else its scheduled or received date (`used_on`): bill lines are
- *   rewritten on every save, so a line's own timestamp isn't when the part was used. Only pulls on or after the count's
- *   NetSuite start (`pull_start`) count.
+ * - A pull is one part on one record's bill (`bill_type`, `bill_id`): a ticket merged into an install as billed stays
+ *   billed on its own invoice, apart from the install's own lines (review, 12/2).
+ * - The pull day is the record's completed date, else its received date (a ticket's scheduled date isn't when the part
+ *   left; spec): bill lines are rewritten on every save, so a line's own timestamp isn't when the part was used. Only
+ *   pulls on or after the count's NetSuite start (`pull_start`) count.
  * - Billed: a ticket with a live NetSuite invoice (LIVE_INVOICE_SQL) or a QuickBooks history work order; a PM or install
  *   with a live `record_ns_invoices` row; a rebuild (refurb) once its invoice is on a Sales Order. Read now, because it's
  *   NetSuite's state when the admin enters the numbers that matters.
@@ -84,11 +86,19 @@ export async function loadPulls(sql: Query, countId: number): Promise<Pull[]> {
     bill_location: string | null;
   }>(
     `with ${PART_USES_CTE},
-     pulls as (
-       select u.part_id, u.type, u.ref_id, u.used_on, u.customer, u.label, u.qty
-         from part_uses u
+     bills as (
+       select u.part_id, u.bill_type as type, u.bill_id as ref_id, max(u.used_on) as used_on, max(u.customer) as customer,
+              max(u.label) as label, sum(u.qty) as qty
+         from uses_best u
          join billing_items b on b.id = u.part_id
-        where u.source = 'desk' and u.type <> 'deal' and b.kind = 'part' and u.used_on >= $1::date
+        where u.rank = u.best and u.source = 'desk' and u.bill_type is not null and u.bill_type <> 'deal' and b.kind = 'part'
+        group by u.part_id, u.bill_type, u.bill_id
+       having sum(u.qty) > 0
+     ),
+     pulls as (
+       select bl.part_id, bl.type, bl.ref_id, coalesce(t.completed_at, t.received, bl.used_on) as used_on, bl.customer, bl.label, bl.qty
+         from bills bl
+         left join service_jobs t on bl.type <> all($2::text[]) and t.id = bl.ref_id
      )
      select pl.part_id, pl.type, pl.ref_id, pl.used_on::text as used_on, pl.customer, pl.label, pl.qty::float8 as qty,
             coalesce(sj.technician, p.technician, ins.technician, r.owner) as tech,
@@ -115,6 +125,7 @@ export async function loadPulls(sql: Query, countId: number): Promise<Pull[]> {
        left join pm_jobs p on pl.type = 'pm' and p.id = pl.ref_id
        left join installs ins on pl.type = 'install' and ins.id = pl.ref_id
        left join rebuilds r on pl.type = 'rebuild' and r.id = pl.ref_id
+      where pl.used_on >= $1::date
       order by pl.used_on, pl.type, pl.ref_id, pl.part_id`,
     [c.pull_start, RECORD_TYPES],
   );

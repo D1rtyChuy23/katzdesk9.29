@@ -10,6 +10,7 @@ await register("./node-resolve-hook.mjs", import.meta.url);
 process.env.DATABASE_URL ??= "postgres://127.0.0.1:9/unused";
 const A = await import("../src/lib/ops/inventory-api.ts");
 const E = await import("../src/lib/ops/inventory-export.ts");
+const G = await import("../src/lib/ops/inventory-progress.ts");
 
 const BUILT = "2026-12-31T22:05:00.000Z";
 const TABS = ["Summary", "Count", "By Location", "Equipment", "Open Pulls", "Fix in KatzDesk", "Lease Loan issues", "Not in KatzDesk"];
@@ -204,6 +205,53 @@ test("missing and found machines, free text, and Lease / Loan issues get their t
     const issues = rowsOf(wb, "Lease Loan issues");
     assert.equal(issues[1][issues[0].indexOf("Problem")], "Can't place");
     assert.equal(issues[1][issues[0].indexOf("Account")], "ZZ Nowhere");
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("a closed count keeps its machines as they were at the close (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const g = await db.part("ZZE-G", { kind: "equipment", item_class: "Equipment" });
+    const h = await db.part("ZZE-H", { kind: "equipment", item_class: "Equipment" });
+    const unit = await db.machine("ZZ Grinder", "barn-back");
+    await db.query("insert into inventory_model_items (model, billing_item_id, set_by) values ('ZZ Grinder', $1, 'boss')", [g]);
+    const { countId, sheet } = await started(db, ["Houston parts room", "Barn · back rack"]);
+    const line = (await A.loadSheet(db.sql, sheet("Barn · back rack"))).lines[0];
+    await A.saveLine(db.sql, "u-ryan", { lineId: line.id, state: "there", seenAt: null });
+    await G.closeCount(db.sql, "u-boss", { countId });
+    // After the close: the unit is sold and the model is tied to another item.
+    await db.query("update assets set sold_to = 'ZZ Diner' where id = $1", [unit]);
+    await db.query("update inventory_model_items set billing_item_id = $1", [h]);
+    const enter = async () => {
+      const rows = rowsOf(book(await E.inventoryWorkbook(db.sql, countId, { showCost: false, builtAt: BUILT })), "Count");
+      const head = rows[0];
+      return Object.fromEntries(rows.slice(1).map((r) => [r[head.indexOf("Part #")], r[head.indexOf("Enter in NetSuite")]]));
+    };
+    assert.deepEqual(await enter(), { "ZZE-G": 1 }, "as it closed: Katz stock, item G");
+    await G.reopenCount(db.sql, "u-boss", { countId });
+    assert.deepEqual(await enter(), {}, "reopened, it reads the records again: sold, so not totalled");
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("a line nobody counted shows on its row (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const p = await db.part("ZZP-1", { rack: "A", shelf: "1", bin: "1" });
+    await db.part("ZZP-2", { rack: "A", shelf: "1", bin: "2" });
+    const { countId, sheet } = await started(db, ["Houston parts room", "Ryan Gloria's vehicle"]);
+    await db.query("insert into inventory_lines (sheet_id, billing_item_id, qty, source, counted_at, counted_by) values ($1, $2, 2, 'added', now(), 'ryan')", [sheet("Ryan Gloria's vehicle"), p]);
+    const rows = rowsOf(book(await E.inventoryWorkbook(db.sql, countId, { showCost: false, builtAt: BUILT })), "Count");
+    const head = rows[0];
+    const row = (sku) => rows.find((r) => r[head.indexOf("Part #")] === sku);
+    assert.equal(row("ZZP-1")[head.indexOf("Houston parts room")], "not counted");
+    assert.equal(row("ZZP-1")[head.indexOf("Ryan Gloria's vehicle")], 2);
+    assert.match(row("ZZP-1")[head.indexOf("Flags")], /Not counted on: Houston parts room/);
+    assert.ok(row("ZZP-2"), "an item nobody counted has its row");
+    assert.match(row("ZZP-2")[head.indexOf("Flags")], /Not counted on any sheet/);
   } finally {
     await db.pg.close();
   }

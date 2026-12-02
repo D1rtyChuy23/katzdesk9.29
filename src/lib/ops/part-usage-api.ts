@@ -58,8 +58,9 @@ async function ready(): Promise<Sql> {
 
 /**
  * The uses, one row per ticket and part, as `part_uses (part_id, ticket_key, type, ref_id, history_id, used_on,
- * customer, label, qty, source)`. A `with` list with no parameters, so another query can start with it. `source` is
- * desk (KatzDesk), quickbooks, corrigo or netsuite.
+ * customer, label, qty, source)`. `uses_all` and `uses_best` also say which KatzDesk record's bill each line is on
+ * (`bill_type`, `bill_id`; null for QuickBooks and WO part lines), for the year-end count's Open Pulls. A `with` list
+ * with no parameters, so another query can start with it. `source` is desk (KatzDesk), quickbooks, corrigo or netsuite.
  */
 export const PART_USES_CTE = `
 part_keys as (
@@ -102,7 +103,9 @@ uses_all as (
          case when j.duplicate_of is null then j.kind || ':' || j.id else 'install:' || j.merged_install_id end as ticket_key,
          coalesce(j.completed_at, j.scheduled, j.received) as used_on, j.customer,
          nullif(concat_ws(' · ', nullif(btrim(j.call_id), ''), nullif(btrim(j.wo), '')), '') as label,
-         c.qty::numeric as qty, 1 as rank, 'desk' as source
+         c.qty::numeric as qty, 1 as rank, 'desk' as source,
+         -- The record whose bill the line is on: a ticket merged into an install as billed stays billed on its own.
+         j.kind as bill_type, j.id as bill_id
     from ticket_charges c
     join service_jobs j on j.id = c.job_id
     join part_keys pk on pk.k = lower(btrim(c.item))
@@ -113,7 +116,7 @@ uses_all as (
          coalesce(p.completed_at, ins.completed_at, ins.install_date, r.actual_complete, d.date_of_deal, (i.approved_at at time zone 'America/Chicago')::date),
          i.customer,
          coalesce(nullif(btrim(p.wo), ''), nullif(btrim(ins.wo), ''), nullif(btrim(r.title), ''), nullif(btrim(d.equipment), '')),
-         l.qty::numeric, 1, 'desk'
+         l.qty::numeric, 1, 'desk', i.entity_type, i.entity_id
     from invoice_lines l
     join invoices i on i.id = l.invoice_id
     join part_keys pk on pk.k = lower(btrim(l.item))
@@ -136,7 +139,7 @@ uses_all as (
          p.customer,
          case when sj.id is not null then nullif(concat_ws(' · ', nullif(btrim(sj.call_id), ''), nullif(btrim(sj.wo), '')), '')
               else nullif(btrim(p.wo), '') end,
-         m.qty::numeric, 2, 'desk'
+         m.qty::numeric, 2, 'desk', coalesce(sj.kind, 'pm'), coalesce(sj.id, p.id)
     from machine_parts m
     join pm_jobs p on p.id = m.pm_job_id
     left join service_jobs sj on sj.id = p.stacked_job_id
@@ -155,7 +158,7 @@ uses_all as (
          case when bq.on_install then 'install:' || sj.merged_install_id
               when sj.id is not null then sj.kind || ':' || sj.id else 'qb:' || h.id end,
          coalesce(h.completed::date, h.invoice_date, l.invoice_date), h.customer, nullif(btrim(h.wo), ''),
-         coalesce(nullif(l.qty, 0), 1)::numeric, 3, 'quickbooks'
+         coalesce(nullif(l.qty, 0), 1)::numeric, 3, 'quickbooks', null::text, null::int
     from wo_history_lines l
     join wo_history h on h.id = l.history_id
     join sku_keys sk on sk.k = lower(btrim(l.item_code))
@@ -179,7 +182,7 @@ uses_all as (
               else 'wo:' || pl.wo end,
          pl.used_on, coalesce(t.customer, pp.customer, ins.customer),
          case when t.id is not null then nullif(concat_ws(' · ', nullif(btrim(t.call_id), ''), nullif(btrim(t.wo), '')), '') else pl.wo end,
-         pl.qty, case when pl.source = 'corrigo' then 4 else 5 end, pl.source
+         pl.qty, case when pl.source = 'corrigo' then 4 else 5 end, pl.source, null::text, null::int
     from ticket_part_lines pl
     join tail_keys tk on tk.k = pl.sku
     left join service_jobs j0 on j0.id = pl.job_id

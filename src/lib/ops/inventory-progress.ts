@@ -12,10 +12,10 @@ import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { locationKey } from "@/lib/ops/billing-rules";
-import { CLOSED_MESSAGE } from "@/lib/ops/inventory";
+import { CLOSED_MESSAGE, machineStockClass, type SheetKind, type StockClass } from "@/lib/ops/inventory";
 import { actorName, loadSheetSummaries, type SheetSummary } from "@/lib/ops/inventory-api";
 import { LEASE_SNAPSHOT_RECORD, leaseLoanFor, leaseLoanNow, leaseSnapshotJson, type LeaseLoan } from "@/lib/ops/inventory-lease";
-import { loadModelItems, type ModelRow } from "@/lib/ops/inventory-models";
+import { loadModelItems, modelItemFor, type ModelRow } from "@/lib/ops/inventory-models";
 import { billTheseFirst, loadPulls, type BillFirstRow } from "@/lib/ops/inventory-pulls";
 import { FLAGS, changedALot } from "@/lib/ops/inventory-totals";
 
@@ -38,6 +38,107 @@ export type Progress = {
 
 const ISO = (col: string) => `to_char(${col} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
 
+/** One line on the count with what it counts toward: its item, or a machine's model's item, and its stock class. */
+export type CountLine = {
+  id: number;
+  sheetId: number;
+  sheetName: string;
+  location: string;
+  sheetKind: SheetKind;
+  billingItemId: number | null;
+  assetId: number | null;
+  qty: number | null;
+  state: string | null;
+  recordQty: number | null;
+  workbookQty: number | null;
+  freeDescription: string | null;
+  freePartNumber: string | null;
+  foundModel: string | null;
+  foundSerial: string | null;
+  foundSpot: string | null;
+  foundNote: string | null;
+  countedBy: string | null;
+  countedAt: string | null;
+  /** A listed, carried-over or found machine (not an item line). */
+  machine: boolean;
+  model: string | null;
+  serial: string | null;
+  spot: string;
+  /** What it counts toward: the line's item, or for a machine its model's item (null: "Needs an item"). */
+  itemId: number | null;
+  stockClass: StockClass | null;
+};
+
+const trimmed = (v: unknown) => String(v ?? "").trim();
+
+/**
+ * Every line on the count. A machine counts toward its model's item and is Katz stock or not as its warehouse record
+ * says now while the count is open, and as they were at the close once it's closed (review, 12/2: a machine sold in
+ * January, or a model tied to another item, mustn't change December's numbers).
+ */
+export async function loadCountLines(sql: Sql, countId: number): Promise<CountLine[]> {
+  const c = await countName(sql, countId);
+  const frozen = c.status === "closed";
+  const rows = await sql.query<Record<string, unknown>>(
+    `select l.id, l.sheet_id, s.name as sheet_name, s.location, s.kind as sheet_kind, l.billing_item_id, l.asset_id, l.qty, l.state,
+            l.record_qty, l.workbook_qty, l.free_description, l.free_part_number, l.found_model, l.found_serial, l.found_spot,
+            l.found_note, l.machine_model, l.machine_serial, l.counted_by, ${ISO("l.counted_at")} as counted_at,
+            l.frozen_item_id, l.frozen_stock_class,
+            a.model, a.serial, a.pallet, a.level, a.line_no, a.sold_to, a.customer_owned, a.customer_owned_id, a.stock_hold, a.stock_hold_customer
+       from inventory_lines l
+       join inventory_sheets s on s.id = l.sheet_id
+       left join assets a on a.id = l.asset_id
+      where s.count_id = $1
+      order by s.sort, s.id, l.id`,
+    [countId],
+  );
+  const models = frozen ? new Map<string, number>() : await modelItemFor(sql);
+  return rows.map((r) => {
+    const billingItemId = r.billing_item_id == null ? null : Number(r.billing_item_id);
+    const machine = billingItemId == null && (r.asset_id != null || !!trimmed(r.machine_model) || r.state === "found");
+    const model = machine ? trimmed(r.model) || trimmed(r.machine_model) || trimmed(r.found_model) || null : null;
+    const liveClass = (): StockClass =>
+      r.asset_id != null
+        ? machineStockClass({
+            sold_to: (r.sold_to as string | null) ?? null,
+            customer_owned: (r.customer_owned as string | null) ?? null,
+            customer_owned_id: r.customer_owned_id == null ? null : Number(r.customer_owned_id),
+            stock_hold: (r.stock_hold as string | null) ?? null,
+            stock_hold_customer: (r.stock_hold_customer as string | null) ?? null,
+          })
+        : "katz";
+    const stockClass: StockClass | null = !machine ? null : frozen ? ((r.frozen_stock_class as StockClass | null) ?? "katz") : liveClass();
+    const itemId = billingItemId ?? (!machine ? null : frozen ? (r.frozen_item_id == null ? null : Number(r.frozen_item_id)) : model ? (models.get(model.toLowerCase()) ?? null) : null);
+    return {
+      id: Number(r.id),
+      sheetId: Number(r.sheet_id),
+      sheetName: String(r.sheet_name),
+      location: String(r.location),
+      sheetKind: r.sheet_kind as SheetKind,
+      billingItemId,
+      assetId: r.asset_id == null ? null : Number(r.asset_id),
+      qty: r.qty == null ? null : Number(r.qty),
+      state: (r.state as string | null) ?? null,
+      recordQty: r.record_qty == null ? null : Number(r.record_qty),
+      workbookQty: r.workbook_qty == null ? null : Number(r.workbook_qty),
+      freeDescription: trimmed(r.free_description) || null,
+      freePartNumber: trimmed(r.free_part_number) || null,
+      foundModel: trimmed(r.found_model) || null,
+      foundSerial: trimmed(r.found_serial) || null,
+      foundSpot: trimmed(r.found_spot) || null,
+      foundNote: trimmed(r.found_note) || null,
+      countedBy: trimmed(r.counted_by) || null,
+      countedAt: (r.counted_at as string | null) ?? null,
+      machine,
+      model,
+      serial: trimmed(r.serial) || trimmed(r.machine_serial) || null,
+      spot: [trimmed(r.pallet), r.level == null ? "" : String(r.level), r.line_no == null ? "" : String(r.line_no)].filter(Boolean).join("-"),
+      itemId,
+      stockClass,
+    };
+  });
+}
+
 async function requireAdmin(sql: Sql, userId: string, message: string) {
   if (!(await canReviewNames(sql, userId))) throw new Error(message);
 }
@@ -55,10 +156,19 @@ export async function closeCount(sql: Sql, userId: string, input: { countId: num
   if (c.status !== "open") throw new Error(CLOSED_MESSAGE);
   const actor = await actorName(sql, userId);
   const snapshot = leaseSnapshotJson(await leaseLoanNow(sql));
+  // Each machine line keeps the item and stock class it counts as now (review, 12/2).
+  const freeze = JSON.stringify(
+    (await loadCountLines(sql, input.countId)).filter((l) => l.machine).map((l) => ({ id: l.id, item_id: l.itemId, stock_class: l.stockClass })),
+  );
   const [r] = await sql.query<{ n: number }>(
     `with closed as (
        update inventory_counts set status = 'closed', closed_at = now(), closed_by = $2, updated_at = now()
         where id = $1 and status = 'open' returning id, name
+     ),
+     frozen as (
+       update inventory_lines l set frozen_item_id = f.item_id, frozen_stock_class = f.stock_class
+         from jsonb_to_recordset($4::jsonb) as f(id int, item_id int, stock_class text)
+        where l.id = f.id and exists (select 1 from closed)
      ),
      gone as (delete from inventory_lease_snapshot where count_id in (select id from closed)),
      snap as (
@@ -71,7 +181,7 @@ export async function closeCount(sql: Sql, userId: string, input: { countId: num
        select 'inventory_count', id, $2, 'closed', name from closed
      )
      select count(*)::int as n from closed`,
-    [input.countId, actor, snapshot],
+    [input.countId, actor, snapshot, freeze],
   );
   if (!r?.n) throw new Error(CLOSED_MESSAGE);
 }
@@ -159,25 +269,23 @@ async function lineFlags(sql: Sql, countId: number): Promise<LineFlag[]> {
   return out;
 }
 
-/** Machine models on this count with no item yet: their machines don't count toward any item until one is set. */
-export async function needsItem(sql: Sql, countId: number): Promise<ModelRow[]> {
-  const rows = await sql.query<{ model: string; machines: number }>(
-    `select min(m.model) as model, count(*)::int as machines
-       from (select btrim(coalesce(a.model, l.machine_model, l.found_model)) as model
-               from inventory_lines l
-               join inventory_sheets s on s.id = l.sheet_id
-               left join assets a on a.id = l.asset_id
-              where s.count_id = $1 and l.billing_item_id is null
-                and (l.asset_id is not null or l.machine_model is not null or l.state = 'found')) m
-      where coalesce(m.model, '') <> ''
-        and not exists (select 1 from inventory_model_items mi where lower(btrim(mi.model)) = lower(m.model))
-      group by lower(m.model)
-      order by lower(min(m.model))`,
-    [countId],
-  );
-  if (!rows.length) return [];
+/**
+ * Machine models on this count with no item: their machines don't count toward any item until one is set. Not Katz
+ * stock is left out (never totalled). On a closed count, the item it closed with.
+ */
+export async function needsItem(sql: Sql, countId: number, lines?: CountLine[]): Promise<ModelRow[]> {
+  const byModel = new Map<string, { model: string; machines: number }>();
+  for (const l of lines ?? (await loadCountLines(sql, countId))) {
+    if (!l.machine || l.itemId != null || l.stockClass === "not-katz" || !l.model) continue;
+    const k = l.model.toLowerCase();
+    const had = byModel.get(k);
+    byModel.set(k, { model: had?.model ?? l.model, machines: (had?.machines ?? 0) + 1 });
+  }
+  if (!byModel.size) return [];
   const suggestions = new Map((await loadModelItems(sql)).map((m) => [m.model.trim().toLowerCase(), m.suggestion]));
-  return rows.map((r) => ({ model: r.model, machines: Number(r.machines), itemId: null, itemLabel: null, suggestion: suggestions.get(r.model.toLowerCase()) ?? null }));
+  return [...byModel]
+    .sort((a, b) => a[1].model.localeCompare(b[1].model, "en", { sensitivity: "base" }))
+    .map(([k, m]) => ({ model: m.model, machines: m.machines, itemId: null, itemLabel: null, suggestion: suggestions.get(k) ?? null }));
 }
 
 export async function loadProgress(sql: Sql, countId: number): Promise<Progress> {

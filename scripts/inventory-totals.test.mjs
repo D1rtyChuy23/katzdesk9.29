@@ -141,3 +141,25 @@ test("Not Katz stock machines aren't totalled; refurbs are", () => {
     { sheetId: 3, location: HOU, kind: "parts", partId: 21, qty: 5 },
   ]);
 });
+
+test("a line left blank is named on its item's row; an item nobody counted still gets its row (review, 12/2)", () => {
+  const opts = { blanks: [{ sheetId: 1, partId: 10 }, { sheetId: 1, partId: 13 }, { sheetId: 2, partId: 13 }], sheetNames: { 1: "Houston parts room", 2: "Ryan Gloria's vehicle" } };
+  const totals = T.countTotals([line({ sheetId: 2, kind: "vehicle", qty: 2 })], [], noLease, new Map(), opts);
+  const partly = only(totals, 10);
+  assert.equal(partly.enter, 2);
+  assert.deepEqual(partly.notCountedOn, [1]);
+  assert.ok(partly.flags.includes("Not counted on: Houston parts room"));
+  const nobody = only(totals, 13);
+  assert.equal(nobody.counted, 0);
+  assert.deepEqual(nobody.notCountedOn, [1, 2]);
+  assert.ok(nobody.flags.includes("Not counted on any sheet"));
+});
+
+test("blank lines are placed on items like counted ones", () => {
+  const models = new Map([["zz grinder", 20]]);
+  const row = (over) => ({ sheetId: 3, location: HOU, sheetKind: "equipment", itemId: null, model: "ZZ Grinder", stockClass: "katz", qty: null, ...over });
+  assert.deepEqual(T.uncountedLines([row({}), row({ stockClass: "not-katz" }), row({ qty: 1 }), row({ model: "ZZ Unknown" }), row({ itemId: 21, model: null, stockClass: null })], models), [
+    { sheetId: 3, partId: 20 },
+    { sheetId: 3, partId: 21 },
+  ]);
+});

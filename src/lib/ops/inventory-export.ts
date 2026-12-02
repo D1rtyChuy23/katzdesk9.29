@@ -12,12 +12,12 @@ import { getSql, type Sql } from "@/lib/db";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { locationKey } from "@/lib/ops/billing-rules";
 import { canSeeCost } from "@/lib/ops/cost-access";
-import { machineStockClass, type SheetKind, type StockClass } from "@/lib/ops/inventory";
+import type { SheetKind } from "@/lib/ops/inventory";
 import { leaseLoanFor } from "@/lib/ops/inventory-lease";
 import { modelItemFor } from "@/lib/ops/inventory-models";
-import { locationSpans, needsItem } from "@/lib/ops/inventory-progress";
+import { loadCountLines, locationSpans, needsItem, type CountLine } from "@/lib/ops/inventory-progress";
 import { loadPulls, type Pull, type PullWhen } from "@/lib/ops/inventory-pulls";
-import { countTotals, pullEffect, toCountedLines, type CountLineRow, type ItemTotal } from "@/lib/ops/inventory-totals";
+import { countTotals, pullEffect, toCountedLines, uncountedLines, type CountLineRow, type ItemTotal } from "@/lib/ops/inventory-totals";
 
 export const BACKFILL_FIRST = "Run Billing Backfill before entering these numbers: KatzDesk only knows a bill posted once its invoice comes back.";
 export const INVENTORY_TABS = ["Summary", "Count", "By Location", "Equipment", "Open Pulls", "Fix in KatzDesk", "Lease Loan issues", "Not in KatzDesk"] as const;
@@ -25,39 +25,6 @@ const LEASE = "Lease / Loan";
 
 export type InventoryExportFile = { filename: string; mime: string; base64: string };
 
-type LineRow = {
-  id: number;
-  sheet_id: number;
-  sheet_name: string;
-  location: string;
-  sheet_kind: SheetKind;
-  billing_item_id: number | null;
-  asset_id: number | null;
-  qty: number | null;
-  state: string | null;
-  record_qty: number | null;
-  workbook_qty: number | null;
-  free_description: string | null;
-  free_part_number: string | null;
-  found_model: string | null;
-  found_serial: string | null;
-  found_spot: string | null;
-  found_note: string | null;
-  machine_model: string | null;
-  machine_serial: string | null;
-  counted_by: string | null;
-  counted_at: string | null;
-  model: string | null;
-  serial: string | null;
-  pallet: string | null;
-  level: number | null;
-  line_no: number | null;
-  sold_to: string | null;
-  customer_owned: string | null;
-  customer_owned_id: number | null;
-  stock_hold: string | null;
-  stock_hold_customer: string | null;
-};
 
 const ISO = (col: string) => `to_char(${col} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
 const t = (v: unknown) => String(v ?? "").trim();
@@ -78,7 +45,6 @@ const TYPE_LABEL: Record<string, string> = { service: "Service", tlc: "TLC", pm:
 const WHEN_LABEL: Record<PullWhen, string> = { before: "Before the count", after: "After the count", same: "Same day — check", uncounted: "No sheet counted it" };
 const EFFECT_LABEL = { 1: "Added back", [-1]: "Taken off", 0: "" } as const;
 
-const spotText = (r: LineRow) => [t(r.pallet), r.level == null ? "" : String(r.level), r.line_no == null ? "" : String(r.line_no)].filter(Boolean).join("-");
 
 /** Cells in these columns become text (`0123` stays `0123`), as the Parts Usage export does. */
 function textCols(sheet: XLSX.WorkSheet, cols: number[], rows: number) {
@@ -116,41 +82,30 @@ export async function inventoryWorkbook(sql: Sql, countId: number, opts: { showC
     `select id, name, location, kind, ${ISO("done_at")} as done_at from inventory_sheets where count_id = $1 order by sort, id`,
     [countId],
   );
-  const lines = await sql.query<LineRow>(
-    `select l.id, l.sheet_id, s.name as sheet_name, s.location, s.kind as sheet_kind, l.billing_item_id, l.asset_id, l.qty, l.state, l.record_qty,
-            l.workbook_qty, l.free_description, l.free_part_number, l.found_model, l.found_serial, l.found_spot, l.found_note,
-            l.machine_model, l.machine_serial, l.counted_by, ${ISO("l.counted_at")} as counted_at,
-            a.model, a.serial, a.pallet, a.level, a.line_no, a.sold_to, a.customer_owned, a.customer_owned_id, a.stock_hold, a.stock_hold_customer
-       from inventory_lines l
-       join inventory_sheets s on s.id = l.sheet_id
-       left join assets a on a.id = l.asset_id
-      where s.count_id = $1
-      order by s.sort, s.id, l.id`,
-    [countId],
-  );
+  const lines = await loadCountLines(sql, countId);
   const [modelItems, pulls, lease, spans, unplaced] = await Promise.all([
     modelItemFor(sql),
     loadPulls(sql, countId),
     leaseLoanFor(sql, countId),
     locationSpans(sql, countId),
-    needsItem(sql, countId),
+    needsItem(sql, countId, lines),
   ]);
 
-  const isMachine = (r: LineRow) => r.billing_item_id == null && (r.asset_id != null || !!t(r.machine_model) || r.state === "found");
-  const stockOf = (r: LineRow): StockClass | null =>
-    !isMachine(r) ? null : r.asset_id != null ? machineStockClass({ ...r, customer_owned_id: r.customer_owned_id == null ? null : Number(r.customer_owned_id) }) : "katz";
+  // Each line is already placed on its item (a machine through its model; a closed count as it closed).
   const rows: CountLineRow[] = lines.map((r) => ({
-    sheetId: Number(r.sheet_id),
+    sheetId: r.sheetId,
     location: r.location,
-    sheetKind: r.sheet_kind,
-    itemId: r.billing_item_id == null ? null : Number(r.billing_item_id),
-    model: isMachine(r) ? t(r.model) || t(r.machine_model) || t(r.found_model) || null : null,
-    stockClass: stockOf(r),
-    qty: r.qty == null ? null : Number(r.qty),
+    sheetKind: r.sheetKind,
+    itemId: r.itemId,
+    model: null,
+    stockClass: r.stockClass,
+    qty: r.qty,
   }));
   const workbook = new Map<string, number>();
-  for (const r of lines) if (r.billing_item_id != null && r.workbook_qty != null) workbook.set(`${r.sheet_id}:${r.billing_item_id}`, Number(r.workbook_qty));
-  const totals = countTotals(toCountedLines(rows, modelItems), pulls, lease, workbook);
+  for (const r of lines) if (r.billingItemId != null && r.workbookQty != null) workbook.set(`${r.sheetId}:${r.billingItemId}`, r.workbookQty);
+  const sheetNames = Object.fromEntries(sheets.map((x) => [Number(x.id), x.name]));
+  const none = new Map<string, number>();
+  const totals = countTotals(toCountedLines(rows, none), pulls, lease, workbook, { blanks: uncountedLines(rows, none), sheetNames });
 
   const ids = [...new Set([...totals.map((x) => x.partId), ...pulls.map((p) => p.partId)])];
   const items = new Map<number, { item: string; sku: string; description: string; itemClass: string; cost: number | null; kind: string }>();
@@ -217,8 +172,8 @@ export async function inventoryWorkbook(sql: Sql, countId: number, opts: { showC
   const leaseValue = [...lease.byItem].reduce((a, [id, n]) => a + (typeof value(id, n) === "number" ? (value(id, n) as number) : 0), 0);
   const enterAll = round2(totals.reduce((a, x) => a + x.enter, 0));
   const valueAll = round2(totals.reduce((a, x) => a + (typeof value(x.partId, x.enter) === "number" ? (value(x.partId, x.enter) as number) : 0), 0));
-  const fix = fixRows(lines, unplaced);
-  const free = lines.filter((r) => r.billing_item_id == null && !isMachine(r));
+  const fix = fixRows(lines, unplaced, c.status === "closed");
+  const free = lines.filter((r) => r.billingItemId == null && !r.machine);
   const summary: (string | number)[][] = [
     ["Count", c.name],
     ["Opened", chicagoTime(c.opened_at)],
@@ -269,7 +224,7 @@ export async function inventoryWorkbook(sql: Sql, countId: number, opts: { showC
       i.description,
       i.itemClass,
       ...groups.flatMap((g) => {
-        const cells = g.sheets.map((s) => x.bySheet[s.id] ?? "");
+        const cells = g.sheets.map((s) => x.bySheet[s.id] ?? (x.notCountedOn.includes(Number(s.id)) ? "not counted" : ""));
         const any = g.sheets.some((s) => x.bySheet[s.id] != null);
         return [...cells, any ? (locTotal(x, g.loc)?.counted ?? "") : ""];
       }),
@@ -349,7 +304,7 @@ export async function inventoryWorkbook(sql: Sql, countId: number, opts: { showC
 
   // 8. Not in KatzDesk: free-text items, listed, never totalled.
   const freeHead = ["Sheet", "Location", "Description", "Part #", "Qty", "Counted by", "Counted at"];
-  const freeRows = free.map((r) => [r.sheet_name, r.location, t(r.free_description), t(r.free_part_number), r.qty ?? "", r.counted_by ?? "", chicagoTime(r.counted_at)]);
+  const freeRows = free.map((r) => [r.sheetName, r.location, r.freeDescription ?? "", r.freePartNumber ?? "", r.qty ?? "", r.countedBy ?? "", chicagoTime(r.countedAt)]);
   tab(book, "Not in KatzDesk", freeHead, freeRows, ["Part #"], { Sheet: 24, Description: 40, "Part #": 18 });
 
   const slug = c.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "Count";
@@ -361,19 +316,18 @@ export async function inventoryWorkbook(sql: Sql, countId: number, opts: { showC
 }
 
 /** Missing and found machines, bulk rows off their record, and models with no item. The count never fixes a record. */
-function fixRows(lines: LineRow[], unplaced: { model: string; machines: number }[]): (string | number)[][] {
+function fixRows(lines: CountLine[], unplaced: { model: string; machines: number }[], closed: boolean): (string | number)[][] {
   const out: (string | number)[][] = [];
-  const at = (r: LineRow) => [r.counted_by ?? "", chicagoTime(r.counted_at)];
+  const at = (r: CountLine) => [r.countedBy ?? "", chicagoTime(r.countedAt)];
   for (const r of lines) {
-    if (r.billing_item_id != null) continue;
-    const model = t(r.model) || t(r.machine_model);
-    const serial = t(r.serial) || t(r.machine_serial);
-    if (r.state === "found") out.push([r.sheet_name, r.location, "Found, not on the list", t(r.found_model), t(r.found_serial), t(r.found_spot), t(r.found_note), ...at(r)]);
-    else if (r.state === "missing") out.push([r.sheet_name, r.location, "Missing", model, serial, spotText(r), "", ...at(r)]);
-    else if ((r.record_qty ?? 1) > 1 && r.qty != null && Number(r.qty) !== Number(r.record_qty))
-      out.push([r.sheet_name, r.location, `On record ${r.record_qty}, counted ${r.qty}`, model, serial, spotText(r), "", ...at(r)]);
+    if (!r.machine) continue;
+    if (r.state === "found") out.push([r.sheetName, r.location, "Found, not on the list", r.foundModel ?? "", r.foundSerial ?? "", r.foundSpot ?? "", r.foundNote ?? "", ...at(r)]);
+    else if (r.state === "missing") out.push([r.sheetName, r.location, "Missing", r.model ?? "", r.serial ?? "", r.spot, "", ...at(r)]);
+    else if ((r.recordQty ?? 1) > 1 && r.qty != null && r.qty !== r.recordQty)
+      out.push([r.sheetName, r.location, `On record ${r.recordQty}, counted ${r.qty}`, r.model ?? "", r.serial ?? "", r.spot, "", ...at(r)]);
   }
-  for (const m of unplaced) out.push(["", "", "Model has no item: not in any total", m.model, "", "", `${m.machines} on the count`, "", ""]);
+  const how = closed ? "on the count; tie it to an item, then reopen and close the count" : "on the count; tie it to an item";
+  for (const m of unplaced) out.push(["", "", "Model has no item: not in any total", m.model, "", "", `${m.machines} ${how}`, "", ""]);
   return out;
 }
 

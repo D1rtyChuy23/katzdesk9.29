@@ -152,3 +152,9 @@ test("a box typed back to its saved number isn't left unsaved (local look, 12/2)
   f = I.lineSaveState(f, { type: "sent", seq: 1 });
   assert.equal(I.lineSaveState(f, { type: "kept" }).dirty, true, "never while a save is out");
 });
+
+test("a location can't be carried onto another that was already on the list (review, 12/2)", () => {
+  const saved = ["Houston - WH", "Dallas WH", "San Antonio WH"];
+  const r = I.renameTechLocations(saved, ["Houston - WH", "San Antonio WH", "Austin WH"], { "Bill McKinley": "Dallas WH", "Lance Oden": "San Antonio WH" });
+  assert.deepEqual(r, { techLocations: { "Lance Oden": "San Antonio WH" }, unplaced: ["Bill McKinley"] });
+});

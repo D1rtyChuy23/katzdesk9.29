@@ -261,3 +261,40 @@ test("Bill these first groups unbilled pulls by record", async () => {
     { partId: 11, qty: 1 },
   ]);
 });
+
+test("a ticket merged into an install as billed bills on its own invoice, apart from the install's lines (review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    await db.part("ZZP-1");
+    const { countId } = await started(db, ["Houston parts room"]);
+    const [{ id: ins }] = await db.query("insert into installs (customer, equipment, technician, completed_at) values ('ZZ Diner', 'Grinder', 'Ryan Gloria', '2026-12-10') returning id");
+    await approved(db, "install", ins, "ZZP-1");
+    const job = await ticket(db, { sku: "ZZP-1", day: "2026-12-09", qty: 2 });
+    await invoiceOn(db, job, "Paid In Full");
+    await db.query("update service_jobs set duplicate_of = id, merged_install_id = $2 where id = $1", [job, ins]);
+    await db.query(`insert into ticket_install_merges (job_id, install_id, moved) values ($1, $2, '{"billedOn": "NetSuite invoice INV-M"}')`, [job, ins]);
+    const pulls = await P.loadPulls(db.sql, countId);
+    assert.deepEqual(find(pulls, "service", job).map((p) => [p.qty, p.billed]), [[2, true]], "the ticket's charges: billed on the ticket's invoice");
+    assert.deepEqual(find(pulls, "install", Number(ins)).map((p) => [p.qty, p.billed]), [[1, false]], "the install's own line: not invoiced yet");
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("an open ticket's pull day is its received day, not its scheduled day (spec; review, 12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const p = await db.part("ZZP-1");
+    const { countId, sheet } = await started(db, ["Houston parts room", "Ryan Gloria's vehicle"]);
+    await counted(db, sheet("Ryan Gloria's vehicle"), p, "2026-12-20 10:00:00-06");
+    const [{ id }] = await db.query(
+      "insert into service_jobs (kind, call_id, customer, wo, status, received, scheduled, technician) values ('service', 'C-OPEN', 'ZZ Diner', 'WO-OPEN', 'Open', '2026-12-10', '2026-12-28', 'Ryan Gloria') returning id",
+    );
+    await db.query("insert into ticket_charges (job_id, item, qty, rate, kind) values ($1, 'PARTS : ZZP-1', 1, 10, 'part')", [id]);
+    const [pull] = find(await P.loadPulls(db.sql, countId), "service", Number(id));
+    assert.equal(pull.pullDay, "2026-12-10");
+    assert.equal(pull.when, "before");
+  } finally {
+    await db.pg.close();
+  }
+});
