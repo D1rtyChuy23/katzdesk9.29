@@ -282,10 +282,10 @@ export async function needsItem(sql: Sql, countId: number, lines?: CountLine[]):
     byModel.set(k, { model: had?.model ?? l.model, machines: (had?.machines ?? 0) + 1 });
   }
   if (!byModel.size) return [];
-  const suggestions = new Map((await loadModelItems(sql)).map((m) => [m.model.trim().toLowerCase(), m.suggestion]));
+  const known = new Map((await loadModelItems(sql)).map((m) => [m.model.trim().toLowerCase(), m]));
   return [...byModel]
     .sort((a, b) => a[1].model.localeCompare(b[1].model, "en", { sensitivity: "base" }))
-    .map(([k, m]) => ({ model: m.model, machines: m.machines, itemId: null, itemLabel: null, suggestion: suggestions.get(k) ?? null }));
+    .map(([k, m]) => ({ model: m.model, machines: m.machines, itemId: null, itemLabel: null, suggestion: known.get(k)?.suggestion ?? null, why: known.get(k)?.why ?? null }));
 }
 
 export async function loadProgress(sql: Sql, countId: number): Promise<Progress> {

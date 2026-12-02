@@ -23,7 +23,7 @@ test("suggestions come from account machines' Part #", async () => {
     for (const pn of ["ZZB-1", "zzb 1", "ZZB-1", "ZZB-2"]) await unit(db, "ZZ Brewer", pn);
     const rows = await M.loadModelItems(db.sql);
     const brewer = rows.find((r) => r.model === "ZZ Brewer");
-    assert.deepEqual(brewer, { model: "ZZ Brewer", machines: 2, itemId: null, itemLabel: null, suggestion: { itemId: one, label: "ZZB-1 · Part ZZB-1", fromUnits: 3 } });
+    assert.deepEqual(brewer, { model: "ZZ Brewer", machines: 2, itemId: null, itemLabel: null, suggestion: { itemId: one, label: "ZZB-1 · Part ZZB-1", fromUnits: 3 }, why: null });
   } finally {
     await db.pg.close();
   }
@@ -88,6 +88,53 @@ test("tying a model takes that item's uncounted lines off the parts room; a coun
     await M.setModelItem(db.sql, "u-boss", { model: "ZZ Brewer", billingItemId: brewer });
     await M.setModelItem(db.sql, "u-boss", { model: "ZZ Grinder", billingItemId: grinder });
     assert.deepEqual(await lines(), [[grinder, 1]]);
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("a model name matches account machines regardless of case and punctuation (12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    const one = await db.part("ZZB-1", { kind: "equipment", item_class: "Equipment" });
+    await db.machine("ZZ Brewer CBS-2131", "barn-back");
+    await unit(db, "zz brewer cbs 2131", "ZZB-1");
+    const row = (await M.loadModelItems(db.sql)).find((r) => r.model === "ZZ Brewer CBS-2131");
+    assert.equal(row.suggestion?.itemId, one);
+  } finally {
+    await db.pg.close();
+  }
+});
+
+test("each untied model says why it has no suggestion (12/2)", async () => {
+  const db = await inventoryDb();
+  try {
+    await db.part("ZZG-1", { kind: "equipment", item_class: "Equipment" });
+    await db.part("ZZG-2", { kind: "equipment", item_class: "Equipment" });
+    const a = await db.part("ZZS-A", { kind: "equipment", item_class: "Equipment" });
+    const b = await db.part("ZZS-B", { kind: "equipment", item_class: "Equipment" });
+    await db.query("update billing_items set mfr_part = 'SHARED-1' where id = any($1::int[])", [[a, b]]);
+    const tied = await db.part("ZZT-1", { kind: "equipment", item_class: "Equipment" });
+    for (const m of ["ZZ Lonely", "ZZ Bare", "ZZ Kettle", "ZZ Shared", "ZZ Grinder", "ZZ Tied", "ZZ Two Unknown"]) await db.machine(m, "barn-back");
+    await unit(db, "ZZ Bare", null);
+    await unit(db, "ZZ Bare", "  ");
+    await unit(db, "ZZ Kettle", "NOT-IN-CATALOG");
+    await unit(db, "ZZ Shared", "SHARED-1");
+    await unit(db, "ZZ Grinder", "ZZG-1");
+    await unit(db, "ZZ Grinder", "ZZG-2");
+    await unit(db, "ZZ Two Unknown", "NOPE-1");
+    await unit(db, "ZZ Two Unknown", "NOPE-2");
+    await db.query("insert into inventory_model_items (model, billing_item_id, set_by) values ('ZZ Tied', $1, 'boss')", [tied]);
+    const why = Object.fromEntries((await M.loadModelItems(db.sql)).map((r) => [r.model, r.why]));
+    assert.deepEqual(why, {
+      "ZZ Bare": "2 account machines of this model, none with a Part #.",
+      "ZZ Grinder": "Account machines disagree: ZZG-1 ×1, ZZG-2 ×1.",
+      "ZZ Kettle": "Part # NOT-IN-CATALOG isn't a counted item.",
+      "ZZ Lonely": "No account machine uses this model name.",
+      "ZZ Shared": "Part # SHARED-1 names more than one item.",
+      "ZZ Tied": null,
+      "ZZ Two Unknown": "Part #s NOPE-1, NOPE-2 aren't counted items.",
+    });
   } finally {
     await db.pg.close();
   }
