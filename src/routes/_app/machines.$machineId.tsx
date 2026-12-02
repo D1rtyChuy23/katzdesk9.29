@@ -18,6 +18,7 @@ const KIND_LABEL: Record<MachineEvent["kind"], string> = {
   stock: "Warehouse",
   warehouse: "Warehouse",
   retired: "Retired",
+  status: "Status",
 };
 
 /**
@@ -39,6 +40,14 @@ function Page() {
           {m ? (m.serial ? `SN ${m.serial}` : "No serial") : q.isLoading ? "…" : "Machine"}
         </h1>
         {m?.model ? <p className="mt-1 text-sm text-muted-foreground">{m.model}</p> : null}
+        {/* Where it is now (M4): kept up to date from its records. */}
+        {m?.status ? (
+          <p className="mt-2 text-sm" data-testid="machine-status">
+            <span className="font-medium">{m.status.text}</span>
+            {m.status.alsoInWarehouse ? <span className="text-amber-700 dark:text-amber-400"> · also in the warehouse</span> : null}
+            {m.status.since ? <span className="text-muted-foreground"> · since {m.status.since}</span> : null}
+          </p>
+        ) : null}
       </header>
 
       {q.isLoading ? <p className="mt-6 text-sm text-muted-foreground">Reading its records…</p> : null}
