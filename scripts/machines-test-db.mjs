@@ -32,7 +32,7 @@ export async function machinesDb({ upTo = null } = {}) {
   const { pgliteSql } = await import("../src/lib/db.ts");
   const pg = new PGlite();
   await migrate(pg, upTo);
-  if (!upTo) await seed(pg);
+  await seed(pg);
   const sql = pgliteSql(pg);
   const q = async (text, params) => (await pg.query(text, params)).rows;
   return { pg, sql, q, close: () => pg.close() };
