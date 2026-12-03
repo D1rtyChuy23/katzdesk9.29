@@ -10,7 +10,7 @@
  * Everything here runs on the step's `tx`: no client of its own.
  */
 import { oneStep, type Sql } from "@/lib/db";
-import { LOCKED_BY_ASSIGNED } from "@/lib/ops/equipment-lock-rules";
+import { isAssignLock } from "@/lib/ops/equipment-lock-rules";
 import { syncInstallUnits } from "@/lib/ops/inspection-api";
 
 export type KeptReason = "waiting on a move" | "locked" | "no unit to pair";
@@ -33,7 +33,8 @@ const sameAccount = (unit: { customer: string | null; customer_id: number | null
  * warehouse record's machine. `used` holds units already paired in this step.
  */
 export async function classifyPulledRecord(sql: Sql, rec: PulledRecord, install: InstallRow, used: Set<number> = new Set()): Promise<PulledVerdict> {
-  if (rec.locked_by && rec.locked_by !== LOCKED_BY_ASSIGNED) return { kind: "locked" };
+  // A person's lock keeps it. The assignment's own lock, either spelling (0091 stamped the older one), doesn't.
+  if (rec.locked_by && !isAssignLock(rec.locked_by)) return { kind: "locked" };
   const [{ counts }] = await sql.query<{ counts: boolean }>("select katz_serial_counts(katz_serial_key($1::text)) as counts", [rec.serial]);
   if (counts) {
     const units = await sql.query<{ id: number; customer: string | null; customer_id: number | null; machine_id: number | null }>(

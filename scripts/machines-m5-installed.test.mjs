@@ -146,3 +146,30 @@ test("fix: a no-serial record whose machine still has a listed unit doesn't pull
     await close();
   }
 });
+
+test("fix: the lock 0091 stamped on pulls before 12/3 is the system's, not a person's", async () => {
+  const { sql, q, close } = await machinesDb();
+  try {
+    const a = await asset(q, "ZZ-OLDLOCK-1");
+    const id = await pulledFor(sql, q, a);
+    await q("update assets set locked_at = now(), locked_by = 'System (assigned or sold)' where id = $1", [a.id]);
+    const out = await oneStep(sql, (tx) => installedStep(tx, id, INSTALLED, "u_boss"));
+    assert.deepEqual(out, { placed: [a.id], kept: [] });
+    assert.equal((await record(q, a.id)).locked_by, null);
+  } finally {
+    await close();
+  }
+});
+
+test("fix: a person's lock still keeps the record pulled", async () => {
+  const { sql, q, close } = await machinesDb();
+  try {
+    const a = await asset(q, "ZZ-OLDLOCK-2");
+    const id = await pulledFor(sql, q, a);
+    await q("update assets set locked_at = now(), locked_by = 'System admin Chuy' where id = $1", [a.id]);
+    const out = await oneStep(sql, (tx) => installedStep(tx, id, INSTALLED, "u_boss"));
+    assert.deepEqual(out, { placed: [], kept: [{ assetId: a.id, reason: "locked" }] });
+  } finally {
+    await close();
+  }
+});

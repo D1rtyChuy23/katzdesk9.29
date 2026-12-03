@@ -4,6 +4,14 @@ export const LOCKED_BY_SOLD = "System (sold)";
 
 type LockFields = { locked_at?: unknown; lockedAt?: unknown; locked_by?: string | null; lockedBy?: string | null };
 
+/**
+ * The lock an assignment put on by itself: "System (assigned)", or "System (assigned or sold)" that 0091 stamped on
+ * every unit already assigned then. Not a person's lock.
+ */
+export function isAssignLock(by: string | null | undefined): boolean {
+  return /^System \(assigned/.test(by ?? "");
+}
+
 export function isLocked(row: LockFields | null | undefined): boolean {
   if (!row) return false;
   const at = row.locked_at ?? row.lockedAt;
@@ -24,5 +32,5 @@ export function lockedMessage(by: string | null | undefined, owner: string | nul
  * sold pass that one. A sold unit, or a lock a person put on, waits for the owner.
  */
 export function releasedByReturn(row: { status?: string | null } & LockFields): boolean {
-  return row.status === "assigned" && /^System \(assigned/.test(lockedBy(row) ?? "");
+  return row.status === "assigned" && isAssignLock(lockedBy(row));
 }
