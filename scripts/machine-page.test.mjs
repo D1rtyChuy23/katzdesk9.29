@@ -177,3 +177,46 @@ test("a unit put back reads as one line, and an open ticket dates from when it c
     await pg.close();
   }
 });
+
+test("M4: the page says where the machine is now, and its status events are in History (12/2)", async () => {
+  const { pg, q, sql } = await fresh();
+  try {
+    const [a] = await q("insert into assets (kind, model, serial, qty, site, pallet, level, line_no, status) values ('equip', 'Zz Grinder', 'ZZSN-M4', 1, 'barn-back', 'A', 2, 3, 'ready') returning id, machine_id");
+    let page = await machinePageFor(sql, a.machine_id);
+    assert.deepEqual(page.status, { status: "stock", text: "In stock · Barn · back rack A-2-3", alsoInWarehouse: false, since: page.status.since });
+    await q("update assets set status = 'sold', site = 'sold', sold_to = 'Zz Diner' where id = $1", [a.id]);
+    page = await machinePageFor(sql, a.machine_id);
+    assert.equal(page.status.text, "Sold to Zz Diner");
+    const status = page.events.filter((e) => e.kind === "status").map((e) => [e.text, e.who]);
+    assert.deepEqual(status, [
+      ["Sold to Zz Diner", "System"],
+      ["Received: In stock · Barn · back rack A-2-3", "System"],
+    ]);
+    await q("insert into account_equipment (customer, catalog_model, equipment_name, serial) values ('Zz Cafe', 'Zz Grinder', 'Zz Grinder', 'ZZSN-M5')");
+    const [u] = await q("select machine_id from account_equipment where serial = 'ZZSN-M5'");
+    await q("insert into assets (kind, model, serial, qty, site, status) values ('equip', 'Zz Grinder', 'ZZSN-M5', 1, 'barn-front', 'ready')");
+    const both = await machinePageFor(sql, u.machine_id);
+    assert.equal(both.status.text, "At Zz Cafe");
+    assert.equal(both.status.alsoInWarehouse, true);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("status lines read plainly (12/2)", async () => {
+  const S = await import("../src/lib/ops/machine-status.ts");
+  assert.equal(S.machineStatusText({ status: "account", customer: "Zz Cafe", by: "warehouse" }), "At Zz Cafe (by its warehouse record)");
+  assert.equal(S.machineStatusText({ status: "job", install_id: 7 }), "Pulled for install #7");
+  assert.equal(S.machineStatusText({ status: "job", job_id: 9 }), "Pulled for ticket #9");
+  assert.equal(S.machineStatusText({ status: "rebuild", rebuild_id: 3, rebuild: "Zz refurb" }), 'On rebuild "Zz refurb"');
+  assert.equal(S.machineStatusText({ status: "retired", customer: "Zz Cafe" }), "Retired from Zz Cafe");
+  assert.equal(S.machineStatusText({ status: "removed" }), "Removed from the warehouse");
+  assert.equal(S.machineStatusText({ status: "none" }), "No record left");
+  assert.equal(S.machineStatusText({ status: "merged", merged_into: 12 }), "Merged into machine #12");
+  assert.equal(S.machineEventText("moved", { status: "account", customer: "Zz One" }, { status: "account", customer: "Zz Two" }), "Moved from Zz One to Zz Two");
+  assert.equal(
+    S.machineEventText("moved_in_warehouse", { status: "stock", site: "barn-back", spot: "A-1-1" }, { status: "stock", site: "barn-front", spot: "C-2" }),
+    "Moved in the warehouse: Barn · back rack A-1-1 → Barn · front rack C-2",
+  );
+  assert.equal(S.machineEventText("returned", { status: "job" }, { status: "stock", site: "barn-back" }), "Returned: In stock · Barn · back rack");
+});

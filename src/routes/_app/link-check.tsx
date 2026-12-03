@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getLinkCheck, type NameLinkReport, type NameSample } from "@/lib/ops/link-check";
 import { notLoadedText } from "@/lib/ops/load-problem";
+import { MACHINE_STATUS_LABEL } from "@/lib/ops/machine-status";
 import { getReadById, listGapText, setReadById, sweepReadIds, type IdFix, type ListDiff, type ReadByIdArea } from "@/lib/ops/read-by-id";
 
 export const Route = createFileRoute("/_app/link-check")({ component: Page });
@@ -188,6 +189,57 @@ function Page() {
                   ) : null}
                   {r.machines.machines.offSerial ? (
                     <span className="font-medium text-amber-700 dark:text-amber-400"> · {fmt(r.machines.machines.offSerial)} on a machine with another serial</span>
+                  ) : null}
+                </li>
+              ) : null}
+              {r.machines.machineStatus ? (
+                <li data-testid="link-check-machine-status">
+                  {/* Phase M4: each machine's stored status, and whether it still matches its records. */}
+                  Machine status: {r.machines.machineStatus.byStatus.map((b) => `${MACHINE_STATUS_LABEL[b.status] ?? b.status} ${fmt(b.n)}`).join(" · ")}
+                  {r.machines.machineStatus.alsoInWarehouse ? ` · ${fmt(r.machines.machineStatus.alsoInWarehouse)} on an account and also in the warehouse` : ""}
+                  {" · "}
+                  {r.machines.machineStatus.different ? (
+                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                      {fmt(r.machines.machineStatus.different)} stored status{r.machines.machineStatus.different === 1 ? "" : "es"} differ from their records (machines{" "}
+                      {r.machines.machineStatus.differentSamples.map((id, i) => (
+                        <span key={id}>
+                          {i ? ", " : ""}
+                          <Link to="/machines/$machineId" params={{ machineId: String(id) }} className="underline underline-offset-2">
+                            #{id}
+                          </Link>
+                        </span>
+                      ))}
+                      {r.machines.machineStatus.different > r.machines.machineStatus.differentSamples.length ? ", …" : ""})
+                    </span>
+                  ) : (
+                    "✓ every stored status matches its records"
+                  )}
+                  {` · ${fmt(r.machines.machineStatus.events)} status events`}
+                </li>
+              ) : null}
+              {r.machines.mismatchesBothWays ? (
+                <li data-testid="link-check-mismatches-both-ways">
+                  {/* Phase M4's check: Equipment Mismatches counted today's way and by machine. */}
+                  Equipment Mismatches: {fmt(r.machines.mismatchesBothWays.today)} installs today · {fmt(r.machines.mismatchesBothWays.byMachine)} by machine ·{" "}
+                  {r.machines.mismatchesBothWays.differ.length ? (
+                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                      {fmt(r.machines.mismatchesBothWays.differ.length)} install{r.machines.mismatchesBothWays.differ.length === 1 ? "" : "s"} differ
+                    </span>
+                  ) : (
+                    "✓ the same both ways"
+                  )}
+                  {r.machines.mismatchesBothWays.differ.length ? (
+                    <ul className="mt-1 ml-4 list-disc space-y-0.5">
+                      {r.machines.mismatchesBothWays.differ.slice(0, 20).map((d) => (
+                        <li key={d.installId}>
+                          <Link to="/installs" search={{ open: d.installId }} className="underline underline-offset-2">
+                            Install #{d.installId}
+                          </Link>{" "}
+                          ({d.customer}) — today: {d.today} · by machine: {d.byMachine}
+                        </li>
+                      ))}
+                      {r.machines.mismatchesBothWays.differ.length > 20 ? <li>…and {fmt(r.machines.mismatchesBothWays.differ.length - 20)} more</li> : null}
+                    </ul>
                   ) : null}
                 </li>
               ) : null}

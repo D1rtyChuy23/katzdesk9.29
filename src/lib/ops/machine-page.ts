@@ -9,6 +9,7 @@ import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
 import { deskMiddleware } from "@/lib/ops/access";
 import { checked } from "@/lib/ops/checked-input";
+import { machineEventText, machineStatusText, type MachineState } from "@/lib/ops/machine-status";
 import { historyActionLabel, historyFieldLabel } from "@/lib/ops/unit-history";
 
 /** The page a timeline line opens: open-link.tsx's kinds. */
@@ -17,7 +18,7 @@ export type MachineLinkKind = "service" | "tlc" | "pm" | "install" | "rebuild" |
 export type MachineEvent = {
   /** Houston time, "YYYY-MM-DD HH:MM", or "YYYY-MM-DD" when only the day is known. */
   at: string;
-  kind: "history" | "ticket" | "pm" | "install" | "part" | "module" | "rebuild" | "move" | "stock" | "warehouse" | "retired";
+  kind: "history" | "ticket" | "pm" | "install" | "part" | "module" | "rebuild" | "move" | "stock" | "warehouse" | "retired" | "status";
   text: string;
   who: string | null;
   link: { kind: MachineLinkKind; id: number } | null;
@@ -34,6 +35,8 @@ export type MachinePage = {
   model: string | null;
   /** The machine this one was merged into, when it was (its records all went there). */
   mergedInto: number | null;
+  /** Where it is now (M4, migration 0151), when the database has it. */
+  status: { status: string; text: string; alsoInWarehouse: boolean; since: string | null } | null;
   records: MachineRecord[];
   /** Modules on it now. */
   modules: { id: number; moduleId: string }[];
@@ -67,8 +70,8 @@ async function machineIds(sql: Sql, id: number): Promise<number[]> {
 }
 
 export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage> {
-  const [m] = await sql.query<{ id: number; serial: string | null; model: string | null; merged_into: number | null }>(
-    "select id, serial, model, merged_into from machines where id = $1",
+  const [m] = await sql.query<{ id: number; serial: string | null; model: string | null; merged_into: number | null; state: unknown; status_at: string | null }>(
+    `select id, serial, model, merged_into, state, ${AT("status_at")} as status_at from machines where id = $1`,
     [id],
   );
   if (!m) throw new Error(MACHINE_NOT_FOUND);
@@ -131,7 +134,7 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
           .filter((x) => x.new_value && x.field !== "customer" && x.field !== "equipment_name")
           .map((x) => `${historyFieldLabel(x.field)} ${x.new_value}`)
           .reverse();
-        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : `${historyActionLabel(h.action)} on`;
+        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : h.action === "rename" ? "Account renamed to" : `${historyActionLabel(h.action)} on`;
         add({ at: h.at, kind: "history", text: `${verb} ${h.customer ?? "an account"}${fields.length ? `: ${fields.join(" · ")}` : ""}`, who: h.actor, link: null });
         continue;
       }
@@ -275,6 +278,13 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
     add({ at: r.at, kind: "retired", text: retiredWhy(r), who: r.by, link: null });
   }
 
+  // Status events (M4): every time its status or place changed since M4 was published, from the old tables.
+  const statusEvents = await sql.query<{ at: string; kind: string; from_state: MachineState | null; to_state: MachineState; actor: string }>(
+    `select ${AT("at")} as at, kind, from_state, to_state, actor from machine_events where machine_id = any($1::int[]) order by at desc, id desc limit ${HISTORY_LIMIT}`,
+    [ids],
+  );
+  for (const e of statusEvents) add({ at: e.at, kind: "status", text: machineEventText(e.kind, e.from_state, e.to_state), who: e.actor, link: null });
+
   events.sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
   const modules = await sql.query<{ id: number; module_id: string }>("select id, module_id from modules where machine_id = any($1::int[]) order by module_id", [ids]);
   return {
@@ -282,6 +292,14 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
     serial: str(m.serial),
     model: str(m.model),
     mergedInto: m.merged_into == null ? null : Number(m.merged_into),
+    status: m.state
+      ? {
+          status: String((m.state as MachineState).status ?? ""),
+          text: machineStatusText(m.state as MachineState),
+          alsoInWarehouse: (m.state as MachineState).also_in_warehouse === true,
+          since: m.status_at == null ? null : String(m.status_at),
+        }
+      : null,
     records,
     modules: modules.map((x) => ({ id: Number(x.id), moduleId: x.module_id })),
     events,

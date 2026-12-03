@@ -161,3 +161,27 @@ test("review: install lists count rows with a machine, and a unit link to a unit
     await pg.close();
   }
 });
+
+test("M4 on Link Check: machines per status, also in the warehouse, and stored vs. a fresh read (12/2)", async () => {
+  const { pg, q, sql } = await db();
+  try {
+    await q("insert into assets (kind, model, serial, qty, site, status) values ('equip', 'Zz Grinder', 'ZZM4-1', 1, 'barn-back', 'ready'), ('equip', 'Zz Grinder', 'ZZM4-2', 1, 'sold', 'sold')");
+    await q("insert into account_equipment (customer, catalog_model, equipment_name, serial) values ('Zz Cafe', 'Zz Grinder', 'Zz Grinder', 'ZZM4-1'), ('Zz Cafe', 'Zz Brewer', 'Zz Brewer', 'ZZM4-3')");
+    let r = (await LC.linkCheckFor(sql, "zz-admin")).machines.machineStatus;
+    assert.deepEqual(r.byStatus, [
+      { status: "account", n: 2 },
+      { status: "sold", n: 1 },
+    ]);
+    assert.equal(r.alsoInWarehouse, 1, "ZZM4-1 is on Zz Cafe and in the barn");
+    assert.equal(r.different, 0);
+    assert.ok(r.events >= 3);
+    // A save the triggers didn't see (a status written by hand, as a bad path would leave it).
+    const [{ machine_id }] = await q("select machine_id from assets where serial = 'ZZM4-2'");
+    await q("update machines set state = '{\"status\": \"stock\"}', status = 'stock' where id = $1", [machine_id]);
+    r = (await LC.linkCheckFor(sql, "zz-admin")).machines.machineStatus;
+    assert.equal(r.different, 1);
+    assert.deepEqual(r.differentSamples, [machine_id]);
+  } finally {
+    await pg.close();
+  }
+});
