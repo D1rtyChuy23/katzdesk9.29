@@ -3,8 +3,10 @@ import { useState } from "react";
 import {
   addTech,
   listRosterCandidates,
+  listTechAccountChoices,
   listTechs,
   setRosterAdmin,
+  setTechAccount,
   setTechActive,
   setTechRebuildsOnly,
 } from "@/lib/ops/roster";
@@ -20,6 +22,17 @@ export function RosterEditor() {
     queryKey: ["roster-candidates"],
     queryFn: () => listRosterCandidates(),
     enabled: !!roster.data?.canEdit && !roster.data?.ownerLocked,
+  });
+  // The sign-in each tech uses (12/3): "For You" and the assignment pings go by it.
+  const accounts = useQuery({ queryKey: ["tech-account-choices"], queryFn: () => listTechAccountChoices(), enabled: !!roster.data?.canEdit });
+  const link = useMutation({
+    mutationFn: (p: { id: number; userId: string | null; name: string }) => setTechAccount({ data: { id: p.id, userId: p.userId } }),
+    onSuccess: (next, p) => {
+      qc.setQueryData(["roster"], next);
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      toast.success(p.userId ? `${p.name} is linked: their work shows under For You, and they get assignment pings` : `${p.name} is unlinked`);
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not link"),
   });
   const [name, setName] = useState("");
   const [rebuildsOnly, setRebuildsOnly] = useState(false);
@@ -78,6 +91,8 @@ export function RosterEditor() {
         Only you can add or remove names. Tickets keep their current tech until you reassign them.
         Inactive names stay on history as “(inactive)” — they are not in assign lists.
         A tech on Rebuilds only is on a rebuild&apos;s Owner list, not on service calls, TLCs, PMs or installs.
+        Link each tech to the Desk sign-in they use: their work then shows under For You on the home page, and they get a
+        ping when they are put on or taken off work, or it moves to another day.
         {roster.data.ownerLocked
           ? " This lock stays on the desk owner account."
           : roster.data.rosterAdminUsername
@@ -89,7 +104,23 @@ export function RosterEditor() {
         {active.map((t) => (
           <li key={t.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2.5" data-testid="roster-tech">
             <span className="text-sm font-medium">{t.name}</span>
-            <span className="flex items-center gap-3">
+            <span className="flex flex-wrap items-center gap-3">
+              <SelectField
+                aria-label={`${t.name}: Desk sign-in`}
+                className="h-8 max-w-56 text-xs"
+                value={t.userId ?? ""}
+                disabled={link.isPending}
+                onChange={(e) => link.mutate({ id: t.id, userId: e.target.value || null, name: t.name })}
+                data-testid="roster-tech-account"
+              >
+                <option value="">No sign-in linked</option>
+                {(accounts.data ?? []).map((a) => (
+                  <option key={a.userId} value={a.userId}>
+                    {a.label}
+                  </option>
+                ))}
+                {t.userId && !(accounts.data ?? []).some((a) => a.userId === t.userId) ? <option value={t.userId}>Linked sign-in</option> : null}
+              </SelectField>
               <label className="flex items-center gap-2 text-xs text-muted-foreground">
                 <input
                   type="checkbox"

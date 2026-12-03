@@ -15,6 +15,8 @@ export type DeskTech = {
    * service calls, TLCs, PMs, installs, pre-inspections, the day board and the route planner don't.
    */
   rebuildsOnly: boolean;
+  /** The Desk sign-in this tech uses (Chuy, 12/3): "For You" and assignment pings go by it. Null until linked. */
+  userId: string | null;
 };
 
 /** The techs a service call, TLC, PM, install, pre-inspection, day board or route can go to: active, not rebuilds only. */
@@ -51,6 +53,7 @@ export async function ensureRoster(sql: Sql): Promise<void> {
       active boolean not null default true,
       sort_order int not null default 0,
       rebuilds_only boolean not null default false,
+      user_id text,
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     )`);
@@ -60,6 +63,8 @@ export async function ensureRoster(sql: Sql): Promise<void> {
       "select count(*)::int as n from information_schema.columns where table_schema = current_schema() and table_name = 'desk_techs' and column_name = 'rebuilds_only'",
     );
     if (!has[0]?.n) await sql.query("alter table desk_techs add column if not exists rebuilds_only boolean not null default false");
+    // Migration 0152, likewise: the sign-in a tech uses.
+    await sql.query("alter table desk_techs add column if not exists user_id text");
     rebuildsOnlyChecked.add(sql);
   }
   try {
@@ -148,7 +153,8 @@ export async function loadTechs(sql: Sql): Promise<DeskTech[]> {
     active: boolean;
     sort_order: number;
     rebuilds_only: boolean;
-  }>("select id, name, active, sort_order, rebuilds_only from desk_techs order by sort_order, id");
+    user_id: string | null;
+  }>("select id, name, active, sort_order, rebuilds_only, user_id from desk_techs order by sort_order, id");
   if (!rows.length) {
     return DEFAULT_TECHS.map((name, i) => ({
       id: i + 1,
@@ -156,6 +162,7 @@ export async function loadTechs(sql: Sql): Promise<DeskTech[]> {
       active: true,
       sortOrder: (i + 1) * 10,
       rebuildsOnly: false,
+      userId: null,
     }));
   }
   return rows.map((r) => ({
@@ -164,6 +171,7 @@ export async function loadTechs(sql: Sql): Promise<DeskTech[]> {
     active: flagOn(r.active),
     sortOrder: r.sort_order,
     rebuildsOnly: flagOn(r.rebuilds_only),
+    userId: r.user_id ?? null,
   }));
 }
 
@@ -355,6 +363,45 @@ export const setTechRebuildsOnly = createServerFn({ method: "POST" })
     const sql = await getSql();
     await requireRosterEditor(sql, context.userId);
     await setTechRebuildsOnlyFor(sql, data);
+    return listTechs();
+  });
+
+/** The sign-ins a tech can be linked to: approved Desk accounts, not test ones. */
+export const listTechAccountChoices = createServerFn({ method: "GET" })
+  .middleware([deskMiddleware])
+  .handler(async ({ context }): Promise<{ userId: string; label: string }[]> => {
+    const sql = await getSql();
+    await requireRosterEditor(sql, context.userId);
+    const rows = await sql.query<{ user_id: string; username: string | null; email: string | null; name: string | null; approved: unknown; denied: unknown }>(
+      `select a.user_id, a.username, a.email, u.name, a.approved, a.denied
+         from desk_accounts a left join "user" u on u.id = a.user_id
+        order by lower(coalesce(u.name, a.username, a.email))`,
+    );
+    return rows
+      .filter((r) => flagOn(r.approved) && !flagOn(r.denied) && !isQa(r.username ?? ""))
+      .map((r) => ({ userId: r.user_id, label: [r.name?.trim(), r.username ? `@${r.username}` : r.email].filter(Boolean).join(" · ") || r.user_id }));
+  });
+
+/** The body of setTechAccount: link a tech to a sign-in (taking it off any other tech), or unlink it. */
+export async function setTechAccountFor(sql: Sql, data: { id: number; userId: string | null }): Promise<void> {
+  await ensureRoster(sql);
+  const userId = data.userId?.trim() || null;
+  if (userId) {
+    const ok = await sql.query<{ approved: unknown }>("select approved from desk_accounts where user_id = $1", [userId]);
+    if (!ok[0] || !flagOn(ok[0].approved)) throw new Error("That sign-in is not an approved Desk account.");
+    await sql.query("update desk_techs set user_id = null, updated_at = now() where user_id = $1 and id <> $2", [userId, data.id]);
+  }
+  const rows = await sql.query<{ id: number }>("update desk_techs set user_id = $2, updated_at = now() where id = $1 returning id", [data.id, userId]);
+  if (!rows[0]) throw new Error("Technician not found.");
+}
+
+export const setTechAccount = createServerFn({ method: "POST" })
+  .middleware([deskMiddleware])
+  .validator((d: { id: number; userId: string | null }) => z.object({ id: z.number().int().positive(), userId: z.string().max(200).nullable() }).parse(d))
+  .handler(async ({ context, data }): Promise<RosterState> => {
+    const sql = await getSql();
+    await requireRosterEditor(sql, context.userId);
+    await setTechAccountFor(sql, data);
     return listTechs();
   });
 

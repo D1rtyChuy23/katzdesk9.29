@@ -21,6 +21,7 @@ import { removeCustomersFor } from "./customer-remove-api";
 import { isClosedCall, isOpenCall, isClosedPm, isOpenPm } from "./ticket-status";
 import { canonicalTechName, sameTech } from "./tech-match";
 import { boardLocked, cleanTime, type BoardType } from "./day-board";
+import { pingAssignment } from "./assign-pings-server";
 import { namesMatchUser } from "./lookups";
 import { techRequestPing } from "./tech-request";
 import {
@@ -1016,6 +1017,19 @@ export async function updateJobFor(sql: any, data: z.infer<typeof jobPatch>, use
 		changed("scheduled", cur[0].scheduled, next.scheduled)
 	]);
 	if (extra) await logActivity(sql, userId, cur[0].kind, data.id, "updated", extra);
+	// The tech put on, taken off, or kept on a call that moved to another day hears it (12/3).
+	const time = cleanTime(cur[0].sched_time);
+	await pingAssignment(sql, {
+		fromUserId: userId,
+		kind: cur[0].kind === "tlc" ? "tlc" : "service",
+		id: data.id,
+		customer: next.customer,
+		wo: next.wo,
+		callId: cur[0].call_id,
+		before: { technician: cur[0].technician, technician2: cur[0].technician2, date: cur[0].scheduled, time },
+		after: { technician: next.technician, technician2: next.technician2, date: next.scheduled, time },
+		closed: !!next.done || CLOSED_CALL.has(next.status)
+	});
 	return { notice: await writeJobPo(sql, data.id, userId, cur[0], poWanted, vendorWanted) };
 }
 /**
@@ -1092,7 +1106,7 @@ export async function onListedAccount<T extends { customer?: string | null }>(sq
  * Open a ticket or TLC call. Its number is the next one for the month it was received. Two opened in the same moment
  * read the same next number; the one that loses takes the number after it (11/9).
  */
-export async function openTicketFor(sql: Sql, data: NewTicket): Promise<{ id: number; customer: string }> {
+export async function openTicketFor(sql: Sql, data: NewTicket): Promise<{ id: number; customer: string; callId: string }> {
 	if (data.kind === "tlc") assertWalkInSite("tlc", data.customer);
 	const customer = await listedAccount(sql, data.customer);
 	// An inactive or Retired account takes no new tickets (11/19).
@@ -1107,7 +1121,7 @@ export async function openTicketFor(sql: Sql, data: NewTicket): Promise<{ id: nu
 				 returning id`,
 				[data.kind, callId, customer, data.issue ?? null, data.equipment ?? null, data.contact ?? null, data.phone ?? null, received, data.callType ?? "Field Service", data.technician ?? null, data.urgency || "Normal"],
 			);
-			return { id: Number(rows[0].id), customer };
+			return { id: Number(rows[0].id), customer, callId };
 		} catch (e) {
 			// The number was taken between the read and the write: take the next.
 			if ((e as { code?: string })?.code !== "23505" || attempt >= 5) throw e;
@@ -1119,6 +1133,7 @@ export const createJob = createServerFn({ method: "POST" }).middleware([deskMidd
 	const sql = await ready();
 	const made = await openTicketFor(sql, data);
 	await logActivity(sql, context.userId, data.kind, made.id, "opened", [made.customer, data.issue].filter(Boolean).join(" · ") || null);
+	await pingAssignment(sql, { fromUserId: context.userId, kind: data.kind === "tlc" ? "tlc" : "service", id: made.id, customer: made.customer, callId: made.callId, before: null, after: { technician: data.technician ?? null, date: null } });
 	return getJob({ data: { id: made.id } });
 });
 /**
@@ -1184,6 +1199,17 @@ export async function moveBoardBlockFor(sql: any, data: { type: BoardType; id: n
 		changed("technician", cur.technician, tech)
 	]);
 	if (extra) await logActivity(sql, context.userId, data.type === "service" || data.type === "tlc" ? cur.kind : data.type, data.id, "updated", extra);
+	const ticket = table === "service_jobs";
+	await pingAssignment(sql, {
+		fromUserId: context.userId,
+		kind: ticket ? (cur.kind === "tlc" ? "tlc" : "service") : data.type,
+		id: data.id,
+		customer: cur.customer,
+		wo: cur.wo,
+		callId: ticket ? cur.call_id : null,
+		before: { technician: cur.technician, technician2: ticket ? cur.technician2 : null, date: cur[dateCol], time: cleanTime(cur.sched_time) },
+		after: { technician: tech, technician2: ticket && !(tech && sameTech(cur.technician2, tech)) ? cur.technician2 : null, date: data.date, time }
+	});
 	return { ok: true, date: data.date, time, technician: tech };
 }
 export const listPms = createServerFn({ method: "GET" }).middleware([deskMiddleware]).handler(async ({ context }: any): Promise<PmJob[]> => listPmsFor(await ready(), context.userId));
@@ -1300,6 +1326,16 @@ export async function updatePmFor(sql: any, data: any, userId: string) {
 		changed("equipment", c.equipment, data.equipment === undefined ? c.equipment : data.equipment)
 	]);
 	if (extra) await logActivity(sql, userId, "pm", data.id, "updated", extra);
+	await pingAssignment(sql, {
+		fromUserId: userId,
+		kind: "pm",
+		id: data.id,
+		customer: data.customer ?? c.customer,
+		wo: data.wo === undefined ? c.wo : data.wo,
+		before: { technician: c.technician, date: c.projected, time: cleanTime(c.sched_time) },
+		after: { technician: data.technician === undefined ? c.technician : data.technician, date: data.projected === undefined ? c.projected : data.projected, time: cleanTime(c.sched_time) },
+		closed: !!done || CLOSED_PM.has(status)
+	});
 	await logPoChange(sql, userId, "pm", data.id, c, { po: po === undefined ? c.po : po, vendorPo: vendorPo === undefined ? c.vendor_po : vendorPo });
 	if (completing && completionPlan) {
 		await stampMachineParts(sql, data.id, completionPlan.machines);
@@ -2066,6 +2102,16 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
 		data.duplicateOf === null && c.duplicate_of ? "cleared duplicate flag" : data.duplicateOf && data.duplicateOf !== c.duplicate_of ? `flagged duplicate of #${data.duplicateOf}` : null
 	]);
 	if (extra) await logActivity(sql, context.userId, "install", data.id, "updated", extra);
+	await pingAssignment(sql, {
+		fromUserId: context.userId,
+		kind: "install",
+		id: data.id,
+		customer: data.customer ?? c.customer,
+		wo: data.wo === undefined ? c.wo : data.wo,
+		before: { technician: c.technician, date: c.install_date, time: cleanTime(c.sched_time) },
+		after: { technician: data.technician === undefined ? c.technician : data.technician, date: data.installDate === undefined ? c.install_date : data.installDate, time: cleanTime(c.sched_time) },
+		closed: !!complete
+	});
 	await logPoChange(sql, context.userId, "install", data.id, c, { po: po === undefined ? c.po : po, vendorPo: vendorPo === undefined ? c.vendor_po : vendorPo });
 	// installs.wo is the project's first WO: its work-order row follows it.
 	if (data.wo !== undefined) await setPrimaryWo(sql, data.id, c.wo, data.wo, await deskUsername(sql, context.userId));
@@ -2141,6 +2187,7 @@ export const createInstall = createServerFn({ method: "POST" }).middleware([desk
       )
       returning *`;
 	await logActivity(sql, context.userId, "install", rows[0].id, "opened", duplicateOf ? `${name} · possible duplicate of #${duplicateOf}` : name);
+	await pingAssignment(sql, { fromUserId: context.userId, kind: "install", id: Number(rows[0].id), customer: name, before: null, after: { technician: data.technician ?? null, date: null } });
 	await syncInstallUnits(sql, rows[0].id);
 	return (await withLiveSerialNotices(sql, await withWorkOrders(sql, [mapInstall(rows[0], todayChicago(), weekBounds(todayChicago()), catalog)])))[0];
 });
