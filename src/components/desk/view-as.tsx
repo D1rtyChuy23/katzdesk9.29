@@ -70,7 +70,7 @@ export function ViewAsSection() {
           <p className="mt-0.5 text-xs text-muted-foreground">
             See the desk as Service, Sales or Admin, or as one tech, without signing out. Read-only: nothing can be saved
             while you preview, and nobody&apos;s role or roster link changes. Data the server filters by role (cost and
-            margin, a Sales rep&apos;s own accounts) still shows as for you.
+            margin, a Sales rep&apos;s own accounts) still shows as for you. Some edit buttons the server decides may still show; saving is refused either way.
           </p>
         </div>
       </div>

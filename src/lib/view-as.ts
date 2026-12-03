@@ -27,11 +27,16 @@ export function serializeViewAs(v: ViewAs): string {
 /** The cookie read back: a known role, and a tech name that's short enough to be one. Anything else is no preview. */
 export function parseViewAs(raw: string | null | undefined): ViewAs | null {
   if (!raw) return null;
+  // The server's cookie reader decodes the value already; a value that isn't decoded yet is read too.
   let v: unknown;
   try {
-    v = JSON.parse(decodeURIComponent(raw));
+    v = JSON.parse(raw);
   } catch {
-    return null;
+    try {
+      v = JSON.parse(decodeURIComponent(raw));
+    } catch {
+      return null;
+    }
   }
   if (!v || typeof v !== "object") return null;
   const { role, tech } = v as { role?: unknown; tech?: unknown };
@@ -45,9 +50,12 @@ export function viewAsLabel(v: ViewAs): string {
   return v.tech ? `${role} · ${v.tech}` : role;
 }
 
-/** A server function that only reads, by its name: GET ones always, and POST ones named like a read. */
+/** POST reads whose names don't say so, that screens load through; each checked to write nothing (12/3). */
+const POST_READS = new Set(["coreHoleForModels", "driveTable", "driveLine", "historyForNames", "possibleDuplicates"]);
+
+/** A server function that only reads, by its name: GET ones always, POST ones named like a read, and POST_READS. */
 export function isReadCall(name: string): boolean {
-  return /^(get|list|load|preview|search|find|lookup|check|read|fetch)[A-Z]/.test(name);
+  return /^(get|list|load|preview|search|find|lookup|check|read|fetch)[A-Z]/.test(name) || POST_READS.has(name);
 }
 
 /** While previewing, the refusal for a call that would save something; null when it may run. */

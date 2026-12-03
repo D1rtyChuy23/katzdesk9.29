@@ -55,9 +55,10 @@ export async function previewFromCookie(sql: Sql, userId: string, raw: string | 
 }
 
 /** This request's preview, from its cookie. No cookie: no read at all. */
-export async function previewFor(sql: () => Promise<Sql>, userId: string): Promise<Previewed | null> {
+export async function previewForRequest(userId: string): Promise<Previewed | null> {
   const { getCookie } = await import("@tanstack/react-start/server");
   const raw = getCookie(VIEW_AS_COOKIE);
   if (!raw) return null;
-  return previewFromCookie(await sql(), userId, raw);
+  const { getSql } = await import("@/lib/db");
+  return previewFromCookie(await getSql(), userId, raw);
 }

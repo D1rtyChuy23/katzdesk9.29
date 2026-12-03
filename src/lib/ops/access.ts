@@ -4,7 +4,7 @@ import { getSql, type Sql } from "@/lib/db";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { GROK_PROVIDERS } from "@/lib/auth/providers";
 import { flagOn } from "./flag";
-import { accessAs, previewGate, type ViewAsInfo } from "@/lib/view-as";
+import { accessAs, type Previewed, type ViewAsInfo } from "@/lib/view-as";
 import {
   approveInput,
   canAddInput,
@@ -787,15 +787,13 @@ export async function assertApproved(userId: string): Promise<{ username: string
  */
 export const deskMiddleware = createMiddleware({ type: "function" })
   .middleware([authMiddleware])
-  .server(async ({ next, context, method, serverFnMeta }) => {
+  .server(async ({ next, context }) => {
     const me = await assertApproved(context.userId);
     const { withRequestActor } = await import("@/lib/request-actor.server");
-    // "View as" (12/3): an Admin's preview is read-only. A call that would save is refused; reads run as the real
+    // "View as" (12/3): authMiddleware already refused any save while previewing (previewGate). Reads run as the real
     // Admin, inside the preview, so For You and pings can show the previewed tech's.
-    const { previewFor, withViewAs } = await import("@/lib/view-as.server");
-    const preview = await previewFor(getSql, context.userId);
-    const refusal = previewGate(preview?.viewAs ?? null, method, serverFnMeta?.name ?? "");
-    if (refusal) throw new Error(refusal);
+    const { withViewAs } = await import("@/lib/view-as.server");
+    const preview = (context as { preview?: Previewed | null }).preview ?? null;
     return withRequestActor(me.username || "Teammate", () => withViewAs(preview, () => next()));
   });
 
@@ -888,16 +886,14 @@ export const getMyAccess = createServerFn({ method: "GET" })
     const admin = await shouldBootstrapAdmin(sql, fresh.username);
     if (admin && (!fresh.approved || !fresh.is_admin)) {
       const promoted = await promoteAdmin(sql, context.userId, profile.email);
-      return previewed(sql, context.userId, { ...promoted, ...(await ownerFlagsFor(sql, context.userId)) });
+      return previewed(sql, context.preview ?? null, { ...promoted, ...(await ownerFlagsFor(sql, context.userId)) });
     }
     const mapped = mapAccess((await loadAccess(sql, context.userId)) ?? fresh);
-    return previewed(sql, context.userId, { ...mapped, ...(await ownerFlagsFor(sql, context.userId)) });
+    return previewed(sql, context.preview ?? null, { ...mapped, ...(await ownerFlagsFor(sql, context.userId)) });
   });
 
 /** "View as" (12/3): while a real Admin previews, the screens get the previewed role's access (accessAs). */
-async function previewed(sql: Sql, userId: string, real: DeskAccess): Promise<DeskAccess> {
-  const { previewFor } = await import("@/lib/view-as.server");
-  const preview = await previewFor(async () => sql, userId);
+async function previewed(sql: Sql, preview: Previewed | null, real: DeskAccess): Promise<DeskAccess> {
   if (!preview) return real;
   const linked = preview.tech?.userId ? await loadAccess(sql, preview.tech.userId) : null;
   return accessAs(real, preview, linked ? { canAddCustomers: mapAccess(linked).canAddCustomers } : null);

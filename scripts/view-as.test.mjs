@@ -2,7 +2,8 @@
 // roster tech, read-only. The server always acts as the real Admin; the preview is honored only for a real Admin.
 // Made-up accounts.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+const await_fs = { readdirSync, statSync };
 import { register } from "node:module";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
@@ -110,10 +111,11 @@ test("For You and pings read as the previewed tech's sign-in; a role alone reads
   }
 });
 
-test("the desk check gates every server call, and For You, pings, the banner and Settings use the preview", () => {
+test("the desk check runs inside the preview, and For You, pings, the banner and Settings use it", () => {
   const access = src("src/lib/ops/access.ts");
   const mw = access.slice(access.indexOf("export const deskMiddleware"), access.indexOf("export const checkUsername"));
-  assert.match(mw, /previewGate\(/);
+  // The gate itself sits in authMiddleware (test 7); the desk check takes its preview from there.
+  assert.match(mw, /context as \{ preview\?: Previewed \| null \}\)\.preview/);
   assert.match(mw, /withViewAs\(/);
   assert.match(access.slice(access.indexOf("export const getMyAccess")), /accessAs\(/);
   assert.match(src("src/lib/ops/for-you-api.ts"), /effectiveUserId\(context\.userId\)/);
@@ -121,4 +123,51 @@ test("the desk check gates every server call, and For You, pings, the banner and
   assert.match(notify.slice(notify.indexOf("export const listNotifications"), notify.indexOf("export const sendPing")), /effectiveUserId\(context\.userId\)/);
   assert.match(src("src/routes/_app.tsx"), /<ViewAsBanner/);
   assert.match(src("src/routes/_app/settings.tsx"), /<ViewAsSection/);
+});
+
+test("fix: the gate sits in the sign-in check, so every signed-in call is covered, account admin too", () => {
+  const auth = src("src/lib/auth/middleware.ts");
+  assert.match(auth, /previewGate\(/, "authMiddleware gates");
+  assert.match(auth, /previewForRequest\(/);
+  // Every POST server function goes through the sign-in check (which gates), or runs signed out.
+  const { readdirSync, statSync } = await_fs;
+  const SIGNED_OUT = new Set(["peekPasswordReset", "resetPasswordWithToken", "checkUsername", "passwordSignIn"]);
+  const files = [];
+  const walk = (dir) => {
+    for (const n of readdirSync(dir)) {
+      const p = `${dir}/${n}`;
+      if (statSync(p).isDirectory()) walk(p);
+      else if (p.endsWith(".ts")) files.push(p);
+    }
+  };
+  walk(new URL("../src/lib", import.meta.url).pathname);
+  const loose = [];
+  for (const f of files) {
+    const s = readFileSync(f, "utf8");
+    for (const m of s.matchAll(/export const (\w+) = createServerFn\(\{ method: "POST" \}\)([\s\S]{0,200})/g)) {
+      const mw = /\.middleware\(\[([^\]]*)\]\)/.exec(m[2].split(".handler")[0])?.[1] ?? "";
+      if (!/\b(authMiddleware|deskMiddleware)\b/.test(mw) && !SIGNED_OUT.has(m[1])) loose.push(m[1]);
+    }
+  }
+  assert.deepEqual(loose, [], "a POST server function outside the sign-in check");
+});
+
+test("fix: screens that load through a POST read still load while previewing; other saves stay refused", () => {
+  const p = { role: "service", tech: null };
+  for (const name of ["coreHoleForModels", "driveTable", "driveLine", "historyForNames", "possibleDuplicates"]) {
+    assert.equal(V.previewGate(p, "POST", name), null, name);
+  }
+  for (const name of ["resolveComment", "resolveSpecHandEntry", "resolveImportDuplicates", "setDupeDismissed", "downloadExport"]) {
+    assert.ok(V.previewGate(p, "POST", name), `${name} is refused`);
+  }
+});
+
+test("fix: a tech name with a % reads back from the cookie as the server decodes it", () => {
+  const raw = V.serializeViewAs({ role: "service", tech: "Zz 50% Tech" });
+  assert.deepEqual(V.parseViewAs(decodeURIComponent(raw)), { role: "service", tech: "Zz 50% Tech" }, "decoded once by the server");
+  assert.deepEqual(V.parseViewAs(raw), { role: "service", tech: "Zz 50% Tech" }, "or not decoded");
+});
+
+test("fix: Settings says some server-decided buttons may still show", () => {
+  assert.match(src("src/components/desk/view-as.tsx"), /Some edit buttons the server decides may still show; saving is refused either way\./);
 });
