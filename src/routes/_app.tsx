@@ -5,6 +5,7 @@ import { RedirectToSignIn } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { authClient, signOut } from "@/lib/auth/client";
 import { claimInvite, getMyAccess } from "@/lib/ops/access";
+import { ViewAsBanner } from "@/components/desk/view-as";
 import { clearInviteToken, readInviteToken } from "@/lib/ops/invite-client";
 import { AppShell } from "@/components/desk/shell";
 import { LoadProblems } from "@/components/desk/load-problems";
@@ -218,6 +219,7 @@ function DeskLayout() {
   }
   return (
     <AppShell isAdmin={!!gate.isAdmin} role={gate.role}>
+      <ViewAsBanner />
       <VersionNotice />
       <LoadProblems />
       <Outlet />

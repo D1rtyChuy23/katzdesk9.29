@@ -32,7 +32,7 @@ export const authMiddleware = createMiddleware({ type: "function" })
     const { getBearerToken } = await import("./client");
     return next({ sendContext: { bearerToken: getBearerToken() ?? undefined } });
   })
-  .server(async ({ next, context }) => {
+  .server(async ({ next, context, method, serverFnMeta }) => {
     // ONLY import `*.server` modules here. This file is dual client/server
     // (bearer hook on the client). A plain `./isolation` path was renamed to
     // `isolation.server.ts` — keep this import in sync so image `tsc` resolves
@@ -42,5 +42,12 @@ export const authMiddleware = createMiddleware({ type: "function" })
     // Reject scripted cross-site/sibling requests before touching per-user data.
     assertSameSiteRequest();
     const userId = await requireUserId(context.bearerToken);
-    return next({ context: { userId } });
+    // "View as" (12/3): while a real Admin previews another role, every signed-in call that would save is refused,
+    // account admin included. The preview rides along for deskMiddleware's reads (For You, pings).
+    const { previewForRequest } = await import("@/lib/view-as.server");
+    const { previewGate } = await import("@/lib/view-as");
+    const preview = await previewForRequest(userId);
+    const refusal = previewGate(preview?.viewAs ?? null, method, serverFnMeta?.name ?? "");
+    if (refusal) throw new Error(refusal);
+    return next({ context: { userId, preview } });
   });
