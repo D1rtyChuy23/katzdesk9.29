@@ -30,7 +30,10 @@ import {
   MapPinOff,
   TriangleAlert,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { getForYou } from "@/lib/ops/for-you-api";
+import { menuBadges } from "@/lib/ops/for-you";
 import { SignedIn, SignedOut, UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { LAST_PATH_KEY, RESUMED_KEY, readPrefs } from "@/lib/ops/prefs";
@@ -87,14 +90,25 @@ function itemActive(pathname: string, item: MenuItem) {
   return pathname === item.to || pathname.startsWith(`${item.to}/`);
 }
 
+/**
+ * Menu badges (Chuy, 12/3): for a tech linked on the roster, how many of their own items on Tickets, TLC + Factor, PMs
+ * and the Install Board are overdue or due today. The same data as For You on the home page (one shared query).
+ */
+function useMenuBadges(enabled: boolean): Partial<Record<string, number>> {
+  const q = useQuery({ queryKey: ["dashboard", "for-you"], queryFn: () => getForYou(), refetchInterval: 60_000, refetchOnWindowFocus: true, enabled });
+  return useMemo(() => (q.data?.tech ? menuBadges(q.data.items, q.data.today) : {}), [q.data]);
+}
+
 function NavItemLink({
   item,
   pathname,
   onNavigate,
+  badge,
 }: {
   item: MenuItem;
   pathname: string;
   onNavigate?: () => void;
+  badge?: number;
 }) {
   const active = itemActive(pathname, item);
   const Icon = ICONS[item.to];
@@ -112,6 +126,16 @@ function NavItemLink({
       >
         <Icon className={cn("size-4", active ? "text-katz-gold" : "text-cream/50")} />
         {item.label}
+        {badge ? (
+          <span
+            className="ml-auto min-w-5 rounded-full bg-katz-gold px-1.5 text-center text-[11px] leading-5 font-semibold text-ink tabular-nums"
+            aria-label={`${badge} of yours overdue or due today`}
+            title={`${badge} of yours overdue or due today`}
+            data-testid="nav-badge"
+          >
+            {badge}
+          </span>
+        ) : null}
       </Link>
     </li>
   );
@@ -121,17 +145,19 @@ function NavGroup({
   group,
   pathname,
   onNavigate,
+  badges,
 }: {
   group: MenuGroup;
   pathname: string;
   onNavigate?: () => void;
+  badges: Partial<Record<string, number>>;
 }) {
   return (
     <div data-testid="nav-group" data-group={group.label || "top"}>
       {group.label ? <p className="px-3 text-[10px] font-semibold tracking-[0.2em] text-cream/40 uppercase">{group.label}</p> : null}
       <ul className={group.label ? "mt-2 space-y-0.5" : "space-y-0.5"}>
         {group.items.map((item) => (
-          <NavItemLink key={item.to} item={item} pathname={pathname} onNavigate={onNavigate} />
+          <NavItemLink key={item.to} item={item} pathname={pathname} onNavigate={onNavigate} badge={badges[item.to]} />
         ))}
       </ul>
     </div>
@@ -149,6 +175,7 @@ function NavLinks({
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const groups = menuFor(role, isAdmin);
+  const badges = useMenuBadges(!!role);
   return (
     <nav className="flex flex-col gap-5" data-testid="side-nav">
       {groups.map((group) => (
@@ -157,6 +184,7 @@ function NavLinks({
           group={group}
           pathname={pathname}
           onNavigate={onNavigate}
+          badges={badges}
         />
       ))}
     </nav>
@@ -219,6 +247,7 @@ export function AppShell({
 }) {
   const { user, isPending } = useCurrentUserState();
   const [open, setOpen] = useState(false);
+  const menuDue = Object.values(useMenuBadges(!!role)).reduce((n: number, v) => n + (v ?? 0), 0);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const router = useRouter();
 
@@ -303,11 +332,14 @@ export function AppShell({
           <Button
             variant="ghost"
             size="icon"
-            className="md:hidden"
+            className="relative md:hidden"
             onClick={() => setOpen(true)}
-            aria-label="Open menu"
+            aria-label={menuDue ? `Open menu (${menuDue} of yours overdue or due today)` : "Open menu"}
+            data-testid="open-menu"
           >
             <Menu className="size-5" />
+            {/* A tech with work overdue or due today: a dot, so the badges inside are found (12/3). */}
+            {menuDue ? <span className="absolute top-1.5 right-1.5 size-2.5 rounded-full bg-katz-gold ring-2 ring-background" data-testid="open-menu-dot" /> : null}
           </Button>
           {/* Phones show the logo only, so the menu, logo, My View, theme and bell fit on one row. */}
           <Link to="/" className="flex items-center gap-2 max-sm:min-h-10 md:hidden">

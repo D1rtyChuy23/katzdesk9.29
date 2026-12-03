@@ -17,6 +17,7 @@ import { PingButton } from "@/components/desk/ping-button";
 import { ComingDuePanel } from "@/components/desk/coming-due";
 import { useMyView } from "@/components/desk/my-view-bar";
 import { RebuildAlerts } from "@/components/desk/rebuild-alerts";
+import { ForYouPanel } from "@/components/desk/for-you-panel";
 import { notLoadedText } from "@/lib/ops/load-problem";
 
 
@@ -70,6 +71,8 @@ function ClockHome() {
 
   return (
     <div className="space-y-6">
+      {/* First thing a tech sees when they open the app: their own open work (12/3). */}
+      <ForYouPanel role={role} />
       <section
         className="relative overflow-hidden rounded-2xl bg-ink bg-cover bg-center text-cream shadow-[var(--shadow-lift)]"
         style={{ backgroundImage: "url(/desk-header.jpg)" }}

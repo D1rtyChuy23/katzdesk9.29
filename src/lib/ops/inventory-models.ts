@@ -26,21 +26,27 @@ export type ModelRow = {
   itemId: number | null;
   itemLabel: string | null;
   suggestion: { itemId: number; label: string; fromUnits: number } | null;
+  /** Why a model with no item has no suggestion, in one line, so the record to fix is plain (12/2). Null otherwise. */
+  why: string | null;
 };
 
 const label = (sku: string, description: string | null) => (description ? `${sku} · ${description}` : sku);
+
+/** A model name's key: case, spaces and punctuation aside ("Bunn CWTF-APS" = "bunn cwtf aps"). */
+export const modelKey = (model: string): string => model.toLowerCase().replace(/[^a-z0-9]/g, "");
+const MODEL_KEY_SQL = (col: string) => `regexp_replace(lower(coalesce(${col}, '')), '[^a-z0-9]', '', 'g')`;
 
 /**
  * Live counted parts by Part # key (SKU and MPN, punctuation and case aside), the rule `loadFillParts()` in
  * account-equip-import.ts uses, with ids. A key two parts share maps to null: it names no one part.
  */
-export async function livePartKeys(sql: Pick<Sql, "query">): Promise<Map<string, { id: number; label: string } | null>> {
+export async function livePartKeys(sql: Pick<Sql, "query">): Promise<Map<string, { id: number; sku: string; label: string } | null>> {
   const rows = await sql.query<{ id: number; sku: string; mfr_part: string | null; description: string | null }>(
     `select b.id, b.sku, b.mfr_part, b.description from billing_items b where ${COUNTED_ITEM_SQL("b")} order by b.id`,
   );
-  const byKey = new Map<string, { id: number; label: string } | null>();
+  const byKey = new Map<string, { id: number; sku: string; label: string } | null>();
   for (const r of rows) {
-    const part = { id: Number(r.id), label: label(r.sku, r.description) };
+    const part = { id: Number(r.id), sku: r.sku, label: label(r.sku, r.description) };
     for (const k of new Set([mpnKey(r.mfr_part), mpnKey(r.sku)].filter(Boolean))) {
       const had = byKey.get(k);
       byKey.set(k, had === undefined || had?.id === part.id ? part : null);
@@ -61,33 +67,60 @@ export async function loadModelItems(sql: Sql): Promise<ModelRow[]> {
     [[...LISTED_MACHINE_STATUSES], NOT_WAREHOUSE_SITES],
   );
   const keys = await livePartKeys(sql);
-  const units = await sql.query<{ model_key: string; part_number: string }>(
-    `select lower(btrim(catalog_model)) as model_key, part_number from account_equipment
-      where coalesce(btrim(part_number), '') <> '' and lower(btrim(catalog_model)) = any($1::text[])`,
-    [models.map((m) => m.model.trim().toLowerCase())],
+  // Account machines of each model, its name matched regardless of case and punctuation (12/2: live names differ).
+  const units = await sql.query<{ model_key: string; part_number: string | null }>(
+    `select ${MODEL_KEY_SQL("catalog_model")} as model_key, part_number from account_equipment
+      where ${MODEL_KEY_SQL("catalog_model")} = any($1::text[])`,
+    [[...new Set(models.map((m) => modelKey(m.model)))]],
   );
-  const tally = new Map<string, Map<number, { label: string; n: number }>>();
+  type Seen = { units: number; withPn: number; parts: Map<number, { label: string; sku: string; n: number }>; unknown: string[]; shared: string[] };
+  const seen = new Map<string, Seen>();
   for (const u of units) {
-    const part = keys.get(mpnKey(u.part_number));
-    if (!part) continue;
-    const t = tally.get(u.model_key) ?? new Map();
-    const had = t.get(part.id);
-    t.set(part.id, { label: part.label, n: (had?.n ?? 0) + 1 });
-    tally.set(u.model_key, t);
+    const s = seen.get(u.model_key) ?? { units: 0, withPn: 0, parts: new Map(), unknown: [], shared: [] };
+    seen.set(u.model_key, s);
+    s.units++;
+    const pn = u.part_number?.trim();
+    if (!pn) continue;
+    s.withPn++;
+    const k = mpnKey(pn);
+    const part = k ? keys.get(k) : undefined;
+    if (part) {
+      const had = s.parts.get(part.id);
+      s.parts.set(part.id, { label: part.label, sku: part.sku, n: (had?.n ?? 0) + 1 });
+    } else {
+      const list = part === null ? s.shared : s.unknown;
+      if (!list.some((x) => mpnKey(x) === k)) list.push(pn);
+    }
   }
-  const suggest = (model: string): ModelRow["suggestion"] => {
-    const t = [...(tally.get(model.trim().toLowerCase())?.entries() ?? [])].sort((a, b) => b[1].n - a[1].n);
-    if (!t.length || (t[1] && t[1][1].n === t[0]![1].n)) return null;
-    return { itemId: t[0]![0], label: t[0]![1].label, fromUnits: t[0]![1].n };
+  const named = (pns: string[]) => pns.slice(0, 3).join(", ") + (pns.length > 3 ? ", …" : "");
+  /** The suggestion (the Part # most account machines of the model carry), or why there's none. */
+  const verdict = (model: string): Pick<ModelRow, "suggestion" | "why"> => {
+    const s = seen.get(modelKey(model));
+    if (!s) return { suggestion: null, why: "No account machine uses this model name." };
+    const ranked = [...s.parts.entries()].sort((a, b) => b[1].n - a[1].n || a[1].sku.localeCompare(b[1].sku));
+    if (ranked.length) {
+      const top = ranked.filter((r) => r[1].n === ranked[0]![1].n);
+      if (top.length === 1) return { suggestion: { itemId: top[0]![0], label: top[0]![1].label, fromUnits: top[0]![1].n }, why: null };
+      return { suggestion: null, why: `Account machines disagree: ${top.map((r) => `${r[1].sku} ×${r[1].n}`).join(", ")}.` };
+    }
+    if (!s.withPn) return { suggestion: null, why: `${s.units} account ${s.units === 1 ? "machine" : "machines"} of this model, none with a Part #.` };
+    if (s.shared.length)
+      return { suggestion: null, why: s.shared.length === 1 ? `Part # ${s.shared[0]} names more than one item.` : `Part #s ${named(s.shared)} each name more than one item.` };
+    return { suggestion: null, why: s.unknown.length === 1 ? `Part # ${s.unknown[0]} isn't a counted item.` : `Part #s ${named(s.unknown)} aren't counted items.` };
   };
   return models
-    .map((m) => ({
-      model: m.model,
-      machines: Number(m.machines),
-      itemId: m.item_id == null ? null : Number(m.item_id),
-      itemLabel: m.sku ? label(m.sku, m.description) : null,
-      suggestion: suggest(m.model),
-    }))
+    .map((m) => {
+      const itemId = m.item_id == null ? null : Number(m.item_id);
+      const v = verdict(m.model);
+      return {
+        model: m.model,
+        machines: Number(m.machines),
+        itemId,
+        itemLabel: m.sku ? label(m.sku, m.description) : null,
+        suggestion: v.suggestion,
+        why: itemId == null ? v.why : null,
+      };
+    })
     .sort((a, b) => Number(a.itemId != null) - Number(b.itemId != null) || a.model.localeCompare(b.model, "en", { sensitivity: "base" }));
 }
 
