@@ -164,3 +164,13 @@ test("review fixes: an unapproved tech doesn't keep the other's ping from going;
   await updateJobFor(sql, { id: d.id, technician: "Oliver Garcia" }, "u-owner");
   assert.equal((await inbox("u-oliver")).length, 2);
 });
+
+test("menu badges: each page's overdue and due-today items; nothing later or unscheduled", () => {
+  const item = (kind, id, date) => ({ kind, id, label: "", customer: "", detail: null, status: null, date, time: null, partner: null, preInspection: null, urgent: false });
+  const today = "2026-12-03";
+  assert.deepEqual(
+    fy.menuBadges([item("service", 1, "2026-12-01"), item("service", 2, today), item("tlc", 3, today), item("pm", 4, "2026-12-05"), item("install", 5, null), item("install", 6, "2026-11-30")], today),
+    { "/service": 2, "/tlc": 1, "/installs": 1 },
+  );
+  assert.deepEqual(fy.menuBadges([], today), {});
+});
