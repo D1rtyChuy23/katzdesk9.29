@@ -1,4 +1,4 @@
-// M5 (Chuy approved 12/3), migration 0152: a machine pulled for an install reads "pulled" until the install is
+// M5 (Chuy approved 12/3), migration 0153: a machine pulled for an install reads "pulled" until the install is
 // Installed, even though a pending install already lists its unit on the account; then it's placed once. A retired
 // copy beats a warehouse record that says "at the account" only by its sold_to. Made-up data.
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ const { machinesDb, CAFE, MODEL } = await import("./machines-test-db.mjs");
 const H = await import("../src/lib/ops/unit-history.ts");
 const { removeEquipmentUnit } = await import("../src/lib/ops/account-equip-import.ts");
 
-const M5 = "0152_machines_m5.sql";
+const M5 = "0153_machines_m5.sql";
 const dir = new URL("../migrations/", import.meta.url);
 
 const asset = async (q, serial, f = {}) =>
@@ -95,7 +95,7 @@ test("a retired copy beats a record placed only by its warehouse record", async 
 });
 
 test("the fill writes no events", async () => {
-  const { pg, q, close } = await machinesDb({ upTo: "0151_machines_m4.sql" });
+  const { pg, q, close } = await machinesDb({ upTo: "0152_tech_accounts.sql" });
   try {
     const a = await asset(q, "ZZ-FL-1");
     const id = await install(q, "ZZ-FL-1");
