@@ -6,8 +6,9 @@ import { isLocked, lockedBy, lockedMessage, releasedByReturn } from "@/lib/ops/e
 
 /** Only the desk owner locks and unlocks equipment: the same person who edits the technician roster. */
 export async function canLockEquipment(sql: Sql, userId: string): Promise<boolean> {
-  const { canUserEditRoster } = await import("@/lib/ops/roster");
-  return canUserEditRoster(sql, userId);
+  // The desk owner's rule, not the roster's: every Admin edits the roster (12/3), only the owner locks.
+  const { canUserOwnDesk } = await import("@/lib/ops/roster");
+  return canUserOwnDesk(sql, userId);
 }
 
 /** The owner's username for the lock message, or null when there is none ("the owner"). */

@@ -88,16 +88,12 @@ export function RosterEditor() {
     <section className="rounded-xl border border-border bg-card p-5">
       <h2 className="font-display text-lg font-medium tracking-tight">Service Tech Roster</h2>
       <p className="mt-0.5 text-xs text-muted-foreground">
-        Only you can add or remove names. Tickets keep their current tech until you reassign them.
+        Any Admin can add or remove names. Tickets keep their current tech until you reassign them.
         Inactive names stay on history as “(inactive)” — they are not in assign lists.
         A tech on Rebuilds only is on a rebuild&apos;s Owner list, not on service calls, TLCs, PMs or installs.
         Link each tech to the Desk sign-in they use: their work then shows under For You on the home page, and they get a
         ping when they are put on or taken off work, or it moves to another day.
-        {roster.data.ownerLocked
-          ? " This lock stays on the desk owner account."
-          : roster.data.rosterAdminUsername
-            ? ` Roster admin: ${roster.data.rosterAdminUsername}.`
-            : ""}
+        {" "}Setting a sign-in&apos;s role and locking equipment stay with the desk owner.
       </p>
 
       <ul className="mt-4 divide-y divide-border rounded-lg border border-border">
@@ -208,7 +204,7 @@ export function RosterEditor() {
         </div>
       ) : null}
 
-      {!roster.data.ownerLocked && (candidates.data?.length ?? 0) > 0 ? (
+      {roster.data.isOwner && !roster.data.ownerLocked && (candidates.data?.length ?? 0) > 0 ? (
         <div className="mt-5">
           <p className="text-xs tracking-wide text-muted-foreground uppercase">Roster admin</p>
           <p className="mt-1 text-xs text-muted-foreground">

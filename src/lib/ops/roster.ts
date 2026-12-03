@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
 import { deskMiddleware, isLiveDeskOwner } from "@/lib/ops/access";
 import { flagOn } from "@/lib/ops/flag";
+import { isAdminAccount } from "@/lib/ops/admin-role";
 import { DEFAULT_TECHS, canonicalTechName, sameTech } from "@/lib/ops/tech-match";
 
 export type DeskTech = {
@@ -26,7 +27,10 @@ export function serviceTechs<T extends { active: boolean; rebuildsOnly?: boolean
 
 export type RosterState = {
   techs: DeskTech[];
+  /** Every approved Admin, and the owner (12/3). */
   canEdit: boolean;
+  /** The desk owner (or the roster admin when there's no owner): names the roster admin. */
+  isOwner: boolean;
   ownerLocked: boolean;
   rosterAdminUsername: string | null;
 };
@@ -245,7 +249,11 @@ export async function rosterAdminUserId(sql: Sql): Promise<string | null> {
   return pick?.user_id ?? null;
 }
 
-export async function canUserEditRoster(sql: Sql, userId: string): Promise<boolean> {
+/**
+ * The desk owner's rule: the owner account, or the roster admin when the desk has no owner. Setting a user's role,
+ * equipment locks (canLockEquipment) and naming the roster admin stay here (Chuy, 12/3).
+ */
+export async function canUserOwnDesk(sql: Sql, userId: string): Promise<boolean> {
   await ensureRoster(sql);
   const me = await sql.query<{ username: string; email: string | null; is_admin: boolean; approved: boolean }>(
     "select username, email, is_admin, approved from desk_accounts where user_id = $1",
@@ -261,10 +269,24 @@ export async function canUserEditRoster(sql: Sql, userId: string): Promise<boole
   return !!admin && admin === userId;
 }
 
+/** The Service Tech Roster and the Sales Reps list: every approved Admin, and the owner (Chuy, 12/3). */
+export async function canUserEditRoster(sql: Sql, userId: string): Promise<boolean> {
+  if (await canUserOwnDesk(sql, userId)) return true;
+  const me = await sql.query<{ is_admin: boolean; desk_role: string | null; approved: boolean; denied: boolean | null }>(
+    "select is_admin, desk_role, approved, denied from desk_accounts where user_id = $1",
+    [userId],
+  );
+  return !!me[0] && flagOn(me[0].approved) && !flagOn(me[0].denied) && isAdminAccount(me[0]);
+}
+
 export async function requireRosterEditor(sql: Sql, userId: string): Promise<void> {
   if (!(await canUserEditRoster(sql, userId))) {
-    throw new Error("Only the roster admin can add or remove technicians.");
+    throw new Error("Only an Admin can add or remove technicians.");
   }
+}
+
+export async function requireDeskOwner(sql: Sql, userId: string, message = "Only the desk owner can do that."): Promise<void> {
+  if (!(await canUserOwnDesk(sql, userId))) throw new Error(message);
 }
 
 function cleanTechName(raw: string): string {
@@ -278,6 +300,7 @@ export const listTechs = createServerFn({ method: "GET" })
     await ensureRoster(sql);
     const techs = await loadTechs(sql);
     const canEdit = await canUserEditRoster(sql, context.userId);
+    const isOwner = await canUserOwnDesk(sql, context.userId);
     const owner = await ownerAccount(sql);
     const adminId = await rosterAdminUserId(sql);
     const admin = adminId
@@ -289,6 +312,7 @@ export const listTechs = createServerFn({ method: "GET" })
     return {
       techs,
       canEdit,
+      isOwner,
       ownerLocked: !!owner,
       rosterAdminUsername: admin[0]?.username ?? null,
     };
@@ -430,7 +454,7 @@ export const setRosterAdmin = createServerFn({ method: "POST" })
   .validator((d: { userId: string }) => z.object({ userId: z.string().min(1) }).parse(d))
   .handler(async ({ context, data }): Promise<RosterState> => {
     const sql = await getSql();
-    await requireRosterEditor(sql, context.userId);
+    await requireDeskOwner(sql, context.userId, "Only the desk owner can name the roster admin.");
     const owner = await ownerAccount(sql);
     if (owner) throw new Error("The desk owner already holds the roster lock.");
     const target = await sql.query<{ user_id: string }>(
