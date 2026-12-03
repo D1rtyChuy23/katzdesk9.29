@@ -859,6 +859,16 @@ export async function resolveSignIn(sql: Sql, typed: string): Promise<SignInTarg
   throw new SignInProblem("Unknown username.");
 }
 
+/**
+ * Who may do the owner's things (12/3): every Admin edits the Service Tech Roster and the Sales Reps list; setting roles
+ * and locking equipment stay with the desk owner.
+ */
+export async function ownerFlagsFor(sql: Sql, userId: string): Promise<{ canEditRoster: boolean; canAssignRoles: boolean; canLockEquipment: boolean }> {
+  const { canUserEditRoster, canUserOwnDesk } = await import("@/lib/ops/roster");
+  const owner = await canUserOwnDesk(sql, userId);
+  return { canEditRoster: owner || (await canUserEditRoster(sql, userId)), canAssignRoles: owner, canLockEquipment: owner };
+}
+
 export const getMyAccess = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }): Promise<DeskAccess> => {
@@ -869,16 +879,10 @@ export const getMyAccess = createServerFn({ method: "GET" })
     const admin = await shouldBootstrapAdmin(sql, fresh.username);
     if (admin && (!fresh.approved || !fresh.is_admin)) {
       const promoted = await promoteAdmin(sql, context.userId, profile.email);
-      const { canUserEditRoster } = await import("@/lib/ops/roster");
-      const canEdit = await canUserEditRoster(sql, context.userId);
-      // canLockEquipment wraps the same owner check.
-      return { ...promoted, canEditRoster: canEdit, canAssignRoles: canEdit, canLockEquipment: canEdit };
+      return { ...promoted, ...(await ownerFlagsFor(sql, context.userId)) };
     }
     const mapped = mapAccess((await loadAccess(sql, context.userId)) ?? fresh);
-    const { canUserEditRoster } = await import("@/lib/ops/roster");
-    const canEdit = await canUserEditRoster(sql, context.userId);
-    // canLockEquipment wraps the same owner check.
-    return { ...mapped, canEditRoster: canEdit, canAssignRoles: canEdit, canLockEquipment: canEdit };
+    return { ...mapped, ...(await ownerFlagsFor(sql, context.userId)) };
   });
 
 export const claimInvite = createServerFn({ method: "POST" })
@@ -1133,8 +1137,8 @@ export const setAccountRole = createServerFn({ method: "POST" })
   .handler(async ({ context, data }): Promise<DeskAccess> => {
     const sql = await getSql();
     await ensureTable(sql);
-    const { canUserEditRoster } = await import("@/lib/ops/roster");
-    if (!(await canUserEditRoster(sql, context.userId))) {
+    const { canUserOwnDesk } = await import("@/lib/ops/roster");
+    if (!(await canUserOwnDesk(sql, context.userId))) {
       throw new Error("Only the desk owner can set a user’s role.");
     }
     const role = data.role === "admin" || data.role === "sales" || data.role === "service" || data.role === "warehouse" ? data.role : null;
