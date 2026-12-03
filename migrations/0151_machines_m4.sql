@@ -8,6 +8,8 @@
 -- machines and machine_events, and a failure in them is caught so it never blocks a save (Link Check shows a stale
 -- status instead). Nothing about a save changes; M5 turns each move into one step.
 
+set local lock_timeout = '15s';
+
 alter table machines add column if not exists status text;
 alter table machines add column if not exists state jsonb;
 alter table machines add column if not exists status_at timestamptz;
@@ -32,7 +34,7 @@ create table if not exists machine_events (
 create index if not exists machine_events_machine_idx on machine_events (machine_id, at desc, id desc);
 
 -- Where a machine is and in what state, from its records. First match wins:
---   1. an account unit (the newest, if old data has two): account, its customer; also_in_warehouse when an in-stock
+--   1. an account unit (the newest by id, if old data has two): account, its customer; also_in_warehouse when an in-stock
 --      warehouse record has the machine too;
 --   2. a rebuild machine pulled and not yet stocked: rebuild;
 --   3. a warehouse record (assigned first, then in place, then sold, then removed): job (assigned), account by its
@@ -62,7 +64,7 @@ begin
 
   select e.customer, e.customer_id into u
     from account_equipment e where e.machine_id = mid
-   order by e.updated_at desc nulls last, e.id desc limit 1;
+   order by e.id desc limit 1;
   if found then
     return jsonb_strip_nulls(jsonb_build_object(
       'status', 'account', 'customer', nullif(btrim(u.customer), ''), 'customer_id', u.customer_id,
@@ -85,7 +87,7 @@ begin
               when x.status = 'sold' or x.site = 'sold' then 2
               else 3
             end,
-            x.updated_at desc nulls last, x.id desc
+            x.id desc
    limit 1;
   if found then
     if a.status = 'assigned' then
@@ -105,31 +107,36 @@ begin
       'spot', nullif(concat_ws('-', nullif(btrim(a.pallet), ''), a.level::text, a.line_no::text), '')));
   end if;
 
-  select x.customer into r
+  select x.customer, x.customer_id into r
     from account_equipment_retired x
    where x.machine_id = mid and not exists (select 1 from account_equipment e where e.id = x.unit_id)
    order by x.retired_at desc nulls last, x.id desc limit 1;
   if found then
-    return jsonb_strip_nulls(jsonb_build_object('status', 'retired', 'customer', nullif(btrim(r.customer), '')));
+    return jsonb_strip_nulls(jsonb_build_object('status', 'retired', 'customer', nullif(btrim(r.customer), ''), 'customer_id', r.customer_id));
   end if;
 
   return jsonb_build_object('status', 'none');
 end $$;
 
--- Whether two states put the machine in the same place. The account: by its id when both have one; by name when
--- neither does; when only one has an id, the record was linked or unlinked (a rename relinks in two steps), not moved.
--- A rebuild by its id. Which record says so, and also_in_warehouse, aren't a place.
+-- Whether two states name the same account: by its id when both have one, else by name in any capitals (a record
+-- linked or unlinked under the same name is the same account; a name not in the directory is another one). A customer
+-- rename or merge changes the name or the id without moving anything: katz_machine_refresh tells it by its action.
+create or replace function katz_machine_same_customer(f jsonb, t jsonb) returns boolean language sql immutable as $$
+  select case
+           when (f ? 'customer_id') and (t ? 'customer_id') then (f -> 'customer_id') = (t -> 'customer_id')
+           else lower(btrim(coalesce(f ->> 'customer', ''))) = lower(btrim(coalesce(t ->> 'customer', '')))
+         end
+$$;
+
+-- Whether two states put the machine in the same place: the same status and account, and the rest the same (a rebuild
+-- by its id). Which record says so, the rebuild's title and also_in_warehouse aren't a place.
 create or replace function katz_machine_same_place(f jsonb, t jsonb) returns boolean language plpgsql immutable as $$
 declare
   fixed text[] := array['customer', 'customer_id', 'also_in_warehouse', 'by', 'rebuild'];
 begin
   if f is null or t is null then return f is null and t is null; end if;
   if coalesce(f ->> 'status', '') <> coalesce(t ->> 'status', '') then return false; end if;
-  if (f ? 'customer_id') and (t ? 'customer_id') then
-    if (f -> 'customer_id') <> (t -> 'customer_id') then return false; end if;
-  elsif not (f ? 'customer_id') and not (t ? 'customer_id') then
-    if lower(btrim(coalesce(f ->> 'customer', ''))) <> lower(btrim(coalesce(t ->> 'customer', ''))) then return false; end if;
-  end if;
+  if not katz_machine_same_customer(f, t) then return false; end if;
   return (f - fixed) = (t - fixed);
 end $$;
 
@@ -144,10 +151,11 @@ begin
     return case ts when 'stock' then 'received' when 'account' then 'placed' when 'job' then 'pulled' when 'rebuild' then 'to_rebuild' else 'changed' end;
   end if;
   if ts = 'account' then
-    return case when fs = 'account' then 'moved' when fs = 'retired' then 'put_back' else 'placed' end;
+    -- Put back only onto the account it was retired from; retired at A and added at B is two events until M5.
+    return case when fs = 'account' then 'moved' when fs = 'retired' and katz_machine_same_customer(f, t) then 'put_back' else 'placed' end;
   end if;
   if ts = 'stock' then
-    return case fs when 'stock' then 'moved_in_warehouse' when 'rebuild' then 'from_rebuild' else 'returned' end;
+    return case fs when 'stock' then 'moved_in_warehouse' when 'rebuild' then 'from_rebuild' when 'none' then 'received' else 'returned' end;
   end if;
   return case ts
     when 'job' then 'pulled' when 'rebuild' then 'to_rebuild' when 'sold' then 'sold' when 'retired' then 'retired'
@@ -170,10 +178,16 @@ begin
     fresh := katz_machine_state(mid);
     if fresh is null or fresh is not distinct from cur.state then return; end if;
     kind := katz_machine_event_kind(cur.state, fresh);
+    -- A customer rename or merge (customer-identity.ts tags its writes 'rename') renames or relinks the account; the
+    -- machine stays where it is.
+    if kind is not null and current_setting('katz.action', true) = 'rename'
+       and (cur.state ->> 'status') is not distinct from (fresh ->> 'status') then
+      kind := null;
+    end if;
     update machines
        set status = fresh ->> 'status',
            state = fresh,
-           status_at = case when kind is not null or status_at is null then now() else status_at end
+           status_at = case when kind is not null then now() else status_at end
      where id = mid;
     if kind is not null then
       insert into machine_events (machine_id, kind, from_state, to_state, actor, action, source_table, source_id)
@@ -184,19 +198,36 @@ begin
   end;
 end $$;
 
--- The fill: every machine's state now, no events.
+-- The fill: every machine's state now, no events (status_at stays empty until its first status event).
 with s as (select id, katz_machine_state(id) as st from machines)
-update machines m set state = s.st, status = s.st ->> 'status', status_at = now() from s where s.id = m.id;
+update machines m set state = s.st, status = s.st ->> 'status' from s where s.id = m.id;
 
--- A row on one of the record tables changed: refresh the machine it had and the one it has now.
+-- A row on one of the record tables changed: refresh the machine it had and the one it has now. On every update, then
+-- only when one of the columns the trigger names changed: the record's machine usually changes in its own BEFORE
+-- trigger (a serial edit), and an "update of" trigger doesn't see that (as 0147 says).
 create or replace function katz_machine_status_follow() returns trigger language plpgsql as $$
+declare
+  o jsonb;
+  n jsonb;
+  changed boolean := false;
 begin
   if tg_op = 'DELETE' then
     perform katz_machine_refresh(old.machine_id, tg_table_name, old.id);
     return null;
   end if;
-  if tg_op = 'UPDATE' and old.machine_id is distinct from new.machine_id then
-    perform katz_machine_refresh(old.machine_id, tg_table_name, old.id);
+  if tg_op = 'UPDATE' then
+    o := to_jsonb(old);
+    n := to_jsonb(new);
+    for i in 0 .. tg_nargs - 1 loop
+      if (o -> tg_argv[i]) is distinct from (n -> tg_argv[i]) then
+        changed := true;
+        exit;
+      end if;
+    end loop;
+    if not changed then return null; end if;
+    if old.machine_id is distinct from new.machine_id then
+      perform katz_machine_refresh(old.machine_id, tg_table_name, old.id);
+    end if;
   end if;
   perform katz_machine_refresh(new.machine_id, tg_table_name, new.id);
   return null;
@@ -213,25 +244,43 @@ end $$;
 
 drop trigger if exists account_equipment_machine_status on account_equipment;
 create constraint trigger account_equipment_machine_status
-  after insert or update of customer, customer_id, machine_id or delete on account_equipment
-  deferrable initially deferred for each row execute function katz_machine_status_follow();
+  after insert or update or delete on account_equipment
+  deferrable initially deferred for each row execute function katz_machine_status_follow('customer', 'customer_id', 'machine_id');
 
 drop trigger if exists account_equipment_retired_machine_status on account_equipment_retired;
 create constraint trigger account_equipment_retired_machine_status
-  after insert or update of machine_id, unit_id, customer or delete on account_equipment_retired
-  deferrable initially deferred for each row execute function katz_machine_status_follow();
+  after insert or update or delete on account_equipment_retired
+  deferrable initially deferred for each row execute function katz_machine_status_follow('machine_id', 'unit_id', 'customer', 'customer_id');
 
 drop trigger if exists assets_machine_status on assets;
 create constraint trigger assets_machine_status
-  after insert or update of status, site, pallet, level, line_no, sold_to, sold_to_id, install_id, job_id, machine_id or delete on assets
-  deferrable initially deferred for each row execute function katz_machine_status_follow();
+  after insert or update or delete on assets
+  deferrable initially deferred for each row execute function
+  katz_machine_status_follow('status', 'site', 'pallet', 'level', 'line_no', 'sold_to', 'sold_to_id', 'install_id', 'job_id', 'machine_id');
 
 drop trigger if exists rebuild_machines_machine_status on rebuild_machines;
 create constraint trigger rebuild_machines_machine_status
-  after insert or update of machine_id, rebuild_id, pulled_at, stocked_at or delete on rebuild_machines
-  deferrable initially deferred for each row execute function katz_machine_status_follow();
+  after insert or update or delete on rebuild_machines
+  deferrable initially deferred for each row execute function katz_machine_status_follow('machine_id', 'rebuild_id', 'pulled_at', 'stocked_at');
 
 drop trigger if exists machines_machine_status on machines;
 create constraint trigger machines_machine_status
   after update of merged_into on machines
   deferrable initially deferred for each row execute function katz_machine_status_merged();
+
+-- A rebuild's new title: the machines on it read it (no event; the title isn't a place).
+create or replace function katz_machine_status_rebuild() returns trigger language plpgsql as $$
+declare
+  mid integer;
+begin
+  if new.title is not distinct from old.title then return null; end if;
+  for mid in select distinct r.machine_id from rebuild_machines r where r.rebuild_id = new.id and r.machine_id is not null loop
+    perform katz_machine_refresh(mid, 'rebuilds', new.id);
+  end loop;
+  return null;
+end $$;
+
+drop trigger if exists rebuilds_machine_status on rebuilds;
+create constraint trigger rebuilds_machine_status
+  after update of title on rebuilds
+  deferrable initially deferred for each row execute function katz_machine_status_rebuild();

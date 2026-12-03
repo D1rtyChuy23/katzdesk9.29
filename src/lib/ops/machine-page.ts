@@ -134,7 +134,7 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
           .filter((x) => x.new_value && x.field !== "customer" && x.field !== "equipment_name")
           .map((x) => `${historyFieldLabel(x.field)} ${x.new_value}`)
           .reverse();
-        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : `${historyActionLabel(h.action)} on`;
+        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : h.action === "rename" ? "Account renamed to" : `${historyActionLabel(h.action)} on`;
         add({ at: h.at, kind: "history", text: `${verb} ${h.customer ?? "an account"}${fields.length ? `: ${fields.join(" · ")}` : ""}`, who: h.actor, link: null });
         continue;
       }
@@ -278,7 +278,7 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
     add({ at: r.at, kind: "retired", text: retiredWhy(r), who: r.by, link: null });
   }
 
-  // Status events (M4): every time its status or place changed since 12/2, from the old tables.
+  // Status events (M4): every time its status or place changed since M4 was published, from the old tables.
   const statusEvents = await sql.query<{ at: string; kind: string; from_state: MachineState | null; to_state: MachineState; actor: string }>(
     `select ${AT("at")} as at, kind, from_state, to_state, actor from machine_events where machine_id = any($1::int[]) order by at desc, id desc limit ${HISTORY_LIMIT}`,
     [ids],

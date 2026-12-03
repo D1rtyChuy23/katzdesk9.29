@@ -55,14 +55,11 @@ const VERB: Record<string, string> = {
   received: "Received",
   placed: "Placed",
   put_back: "Put back",
-  pulled: "Pulled",
   returned: "Returned",
-  to_rebuild: "Onto a rebuild",
   from_rebuild: "Into stock from the rebuild",
   retired: "Retired",
   removed: "Removed",
   gone: "Its last record was deleted",
-  merged: "Merged",
   changed: "Changed",
 };
 
@@ -70,7 +67,9 @@ const VERB: Record<string, string> = {
 export function machineEventText(kind: string, from: MachineState | null, to: MachineState): string {
   if (kind === "moved") return `Moved from ${from?.customer ?? "an account"} to ${to.customer ?? "an account"}`;
   if (kind === "moved_in_warehouse") return `Moved in the warehouse: ${place(from ?? {}) || "?"} → ${place(to) || "?"}`;
-  if (kind === "sold" || kind === "retired" || kind === "removed") return machineStatusText(to);
+  // The status line already says it: "Pulled for install #5", "Sold to X", "Merged into machine #7".
+  if (kind === "pulled" || kind === "sold" || kind === "retired" || kind === "removed" || kind === "merged") return machineStatusText(to);
+  if (kind === "to_rebuild") return `Onto rebuild "${to.rebuild ?? `#${to.rebuild_id}`}"`;
   if (kind === "gone") return VERB.gone!;
   return `${VERB[kind] ?? kind}: ${machineStatusText(to)}`;
 }

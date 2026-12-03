@@ -1,4 +1,5 @@
 import type { Sql } from "@/lib/db";
+import { asActor } from "@/lib/ops/unit-history";
 import { requireNameReviewer } from "./access";
 import { mergeToken, type RenameCounts, type RenameMergePlan, type RenamePlan, type RenameResult } from "./customer-rename";
 import { catalogModels, listedEquipment, rewriteEquipmentName, samePiece } from "./equipment";
@@ -400,7 +401,10 @@ export async function renameOrMergeCustomer(sql: Sql, id: number, nextRaw: strin
 }
 
 /** Does exactly what the plan says. Not one transaction: if it stops partway, renaming again finishes it. */
-async function applyPlanned(sql: Sql, { row, plan, merge }: Planned): Promise<RenameResult> {
+async function applyPlanned(given: Sql, { row, plan, merge }: Planned): Promise<RenameResult> {
+  // Every write names itself a rename: equipment history says "Account renamed", not "Moved", and a machine's status
+  // (0151) follows the account's new name or id without a "moved" event. The machine didn't go anywhere.
+  const sql = asActor(given, null, "rename");
   const id = row.id;
   if (plan.kind === "same") return { id: row.id, name: row.name, merged: false };
   if (plan.kind === "rename") {

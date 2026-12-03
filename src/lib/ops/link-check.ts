@@ -433,7 +433,7 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
           )
         )[0]!
       : null;
-  const mismatchesBothWays = statusRow && has("account_equipment", "machine_id") ? compareMismatches(await findUnitMismatches(sql), await findUnitMismatches(sql, { byMachine: true })) : null;
+  const mismatchesBothWays = statusRow && has("account_equipment", "machine_id") ? compareMismatches(...(await Promise.all([findUnitMismatches(sql), findUnitMismatches(sql, { byMachine: true })]))) : null;
   const links = {
     rebuildMachinesNoAsset: has("rebuild_machines", "asset_id") ? await count(sql, "select count(*)::int as n from rebuild_machines where asset_id is null") : 0,
     rebuildMachinesMissingAsset: has("rebuild_machines", "asset_id")

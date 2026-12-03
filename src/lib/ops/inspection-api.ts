@@ -2580,9 +2580,9 @@ export async function findUnitMismatches(sql: Sql, opts: { byMachine?: boolean }
   const catalog = await catalogNames(sql);
   const [units, items, photos] = await Promise.all([
     sql.query<
-      AcctUnit & { install_id: number; visit_kind: string | null; core_needed: string | null; note: string | null; installed: unknown; machine_id: number | null }
+      AcctUnit & { install_id: number; visit_kind: string | null; core_needed: string | null; note: string | null; installed: unknown }
     >(
-      `select u.install_id, a.id, a.catalog_model, a.equipment_name, a.serial, a.serial_key, a.electrical, a.locked_at, a.locked_by, a.machine_id,
+      `select u.install_id, a.id, a.catalog_model, a.equipment_name, a.serial, a.serial_key, a.electrical, a.locked_at, a.locked_by,
               u.visit_kind, u.core_needed, u.note, (a.install_date is not null and coalesce(a.serial_key, '') <> '') as installed
          from install_inspection_units u join account_equipment a on a.id = u.equipment_id
         order by u.install_id, a.id`,

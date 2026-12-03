@@ -41,6 +41,19 @@ const asset = async (q, serial, o = {}) =>
 const machineOf = async (q, table, id) => (await q(`select machine_id from ${table} where id = $1`, [id]))[0].machine_id;
 const stateOf = async (q, mid) => (await q("select katz_machine_state($1) as s", [mid]))[0].s;
 const stored = async (q, mid) => (await q("select status, state from machines where id = $1", [mid]))[0];
+/** A client like production's: `.as(actor, action)` runs one statement with katz.actor and katz.action set. */
+function appSql(pg) {
+  const make = (run) => Object.assign(async (strings, ...values) => run(strings.reduce((a, s, i) => `${a}$${i}${s}`), values), { query: run });
+  const sql = make(async (text, params) => (await pg.query(text, params)).rows);
+  sql.as = (actor, action) =>
+    make(async (text, params) =>
+      pg.transaction(async (tx) => {
+        await tx.query("select set_config('katz.actor', $1, true), set_config('katz.action', $2, true)", [actor, action ?? ""]);
+        return (await tx.query(text, params)).rows;
+      }),
+    );
+  return sql;
+}
 const events = async (q, mid) => q("select kind, from_state, to_state, actor, action, source_table from machine_events where machine_id = $1 order by id", [mid]);
 
 test("the state rule: account, rebuild, job, account by warehouse record, sold, removed, stock, retired, none", async () => {
@@ -106,6 +119,7 @@ test("the fill sets every machine's state and writes no events", async () => {
     assert.deepEqual(await stored(q, a.machine_id), { status: "stock", state: { status: "stock", site: "barn-back", spot: "B-1-4" } });
     assert.equal((await q("select count(*)::int as n from machine_events"))[0].n, 0);
     assert.equal((await q("select count(*)::int as n from machines where status is null"))[0].n, 0);
+    assert.equal((await q("select count(*)::int as n from machines where status_at is not null"))[0].n, 0, "no status event yet, so no time");
   } finally {
     await pg.close();
   }
@@ -156,7 +170,7 @@ test("account to account is one moved event; a rename isn't a move", async () =>
   const { pg, q } = await all();
   try {
     const { renameOrMergeCustomer } = await import("../src/lib/ops/customer-identity.ts");
-    const sql = Object.assign(async () => [], { query: q });
+    const sql = appSql(pg);
     const [{ id: a1 }] = await q("insert into directory_customers (name) values ('Zz One') returning id");
     const [{ id: a2 }] = await q("insert into directory_customers (name) values ('Zz Two') returning id");
     const u = await unit(q, "SN-MV1", "Zz One");
@@ -198,4 +212,136 @@ test("a refresh that fails doesn't block the save", async () => {
   } finally {
     await pg.close();
   }
+});
+
+test("status_at is the time of the last status event: a change of no place leaves it", async () => {
+  const { pg, q, runM4 } = await beforeM4();
+  try {
+    const u = await unit(q, "SN-SA1");
+    await runM4();
+    await asset(q, "SN-SA1");
+    assert.equal((await stored(q, u.machine_id)).state.also_in_warehouse, true);
+    assert.equal((await q("select status_at from machines where id = $1", [u.machine_id]))[0].status_at, null, "also in the warehouse is no event");
+    await q("update account_equipment set customer = 'Zz Diner' where id = $1", [u.id]);
+    assert.deepEqual((await events(q, u.machine_id)).map((e) => e.kind), ["moved"]);
+    assert.notEqual((await q("select status_at from machines where id = $1", [u.machine_id]))[0].status_at, null);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("a serial edit that puts a record on another machine refreshes both machines", async () => {
+  const { pg, q } = await all();
+  try {
+    const a = await asset(q, "SN-AAA111", { pallet: "A", level: 1, line: 1 });
+    const u = await unit(q, "SN-AAA111");
+    const m = u.machine_id;
+    assert.equal(m, a.machine_id);
+    // Only the serial, as the app's serial edits write it: the record's machine changes in M1's own trigger.
+    await q("update account_equipment set serial = 'SN-BBB222' where id = $1", [u.id]);
+    const m2 = await machineOf(q, "account_equipment", u.id);
+    assert.notEqual(m2, m);
+    assert.deepEqual((await stored(q, m)).state, await stateOf(q, m), "the old machine reads its warehouse record");
+    assert.equal((await stored(q, m)).status, "stock");
+    assert.equal((await stored(q, m2)).status, "account");
+    assert.deepEqual((await events(q, m2)).map((e) => e.kind), ["placed"]);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("a warehouse serial edit that puts the record on another machine refreshes both machines", async () => {
+  const { pg, q } = await all();
+  try {
+    const b = await asset(q, "SN-DDD444", { pallet: "A", level: 1, line: 1 });
+    const w = await unit(q, "SN-DDD444");
+    const n = w.machine_id;
+    assert.equal((await stored(q, n)).state.also_in_warehouse, true);
+    // The unit keeps the machine, so the record goes to a new one (a machine's only record re-keys it instead, M1).
+    await q("update assets set serial = 'SN-EEE555' where id = $1", [b.id]);
+    const n2 = await machineOf(q, "assets", b.id);
+    assert.notEqual(n2, n);
+    assert.deepEqual((await stored(q, n)).state, { status: "account", customer: "Zz Cafe" }, "no longer also in the warehouse");
+    assert.equal((await stored(q, n2)).status, "stock");
+    assert.deepEqual((await events(q, n2)).map((e) => e.kind), ["received"]);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("a merge moves no machine; a move through a name not in the directory is still a move", async () => {
+  const { pg, q } = await all();
+  try {
+    const { renameOrMergeCustomer } = await import("../src/lib/ops/customer-identity.ts");
+    const sql = appSql(pg);
+    const [{ id: a1 }] = await q("insert into directory_customers (name) values ('Zz One') returning id");
+    const [{ id: a2 }] = await q("insert into directory_customers (name) values ('Zz Two') returning id");
+    await q("insert into directory_customers (name) values ('Zz Three')");
+    const u = await unit(q, "SN-MG1", "Zz One");
+    await renameOrMergeCustomer(sql, a1, "Zz Two", { force: true });
+    assert.equal((await q("select customer_id from account_equipment where id = $1", [u.id]))[0].customer_id, a2, "merged into Zz Two");
+    assert.deepEqual((await events(q, u.machine_id)).map((e) => e.kind), ["placed"], "a merge moves no machine");
+    assert.equal((await stored(q, u.machine_id)).state.customer_id, a2, "the stored state follows the merge");
+
+    const v = await unit(q, "SN-UL1", "Zz Three");
+    await q("update account_equipment set customer = 'Zz Nowhere' where id = $1", [v.id]);
+    await q("update account_equipment set customer = 'Zz Two' where id = $1", [v.id]);
+    assert.deepEqual((await events(q, v.machine_id)).map((e) => e.kind), ["placed", "moved", "moved"]);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("a rebuild's new title reaches its machines' status, with no event", async () => {
+  const { pg, q } = await all();
+  try {
+    const pulled = await asset(q, "SN-RT1", { status: "assigned", site: "field" });
+    const [{ id: rb }] = await q("insert into rebuilds (title, account) values ('Zz refurb', 'Katz Coffee Service Dept.') returning id");
+    await q("insert into rebuild_machines (rebuild_id, model, serial, asset_id, pulled_at) values ($1, 'Zz Grinder', 'SN-RT1', $2, now())", [rb, pulled.id]);
+    const before = (await events(q, pulled.machine_id)).length;
+    await q("update rebuilds set title = 'Zz refurb 2' where id = $1", [rb]);
+    assert.equal((await stored(q, pulled.machine_id)).state.rebuild, "Zz refurb 2");
+    assert.equal((await events(q, pulled.machine_id)).length, before);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("a machine whose records were all deleted is received again, not returned", async () => {
+  const { pg, q } = await all();
+  try {
+    const a = await asset(q, "SN-NS1");
+    await q("delete from assets where id = $1", [a.id]);
+    const b = await asset(q, "SN-NS1");
+    assert.equal(b.machine_id, a.machine_id);
+    assert.deepEqual((await events(q, a.machine_id)).map((e) => e.kind), ["received", "gone", "received"]);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("two account units on one machine (old data): the newest unit, whichever was edited last", async () => {
+  const { pg, q } = await all();
+  try {
+    // The serial guard stops a second unit on one serial today; old data (before 0137) can have it.
+    const x = await unit(q, "SN-DUP1", "Zz Cafe");
+    const y = await unit(q, "SN-DUP2", "Zz Diner");
+    await q("update account_equipment set machine_id = $2 where id = $1", [y.id, x.machine_id]);
+    await q("update account_equipment set updated_at = now() + interval '1 day' where id = $1", [x.id]);
+    assert.equal((await stateOf(q, x.machine_id)).customer, "Zz Diner");
+  } finally {
+    await pg.close();
+  }
+});
+
+test("event lines don't say their verb twice", async () => {
+  const { machineEventText } = await import("../src/lib/ops/machine-status.ts");
+  assert.equal(machineEventText("pulled", { status: "stock" }, { status: "job", install_id: 5 }), "Pulled for install #5");
+  assert.equal(machineEventText("merged", { status: "account" }, { status: "merged", merged_into: 7 }), "Merged into machine #7");
+  assert.equal(machineEventText("to_rebuild", { status: "stock" }, { status: "rebuild", rebuild: "Zz refurb" }), 'Onto rebuild "Zz refurb"');
+  assert.equal(machineEventText("placed", null, { status: "account", customer: "Zz Cafe" }), "Placed: At Zz Cafe");
+});
+
+test("the migration waits at most 15s for a lock, like 0138–0148", () => {
+  assert.match(readFileSync(new URL(M4, dir), "utf8"), /^set local lock_timeout = '15s';$/m);
 });

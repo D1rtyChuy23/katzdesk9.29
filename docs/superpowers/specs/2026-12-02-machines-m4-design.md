@@ -46,24 +46,31 @@ A machine merged into another (`merged_into`) has status `merged`; its target is
 
 ## What's stored
 
-- `machines.status` (text), `machines.state` (jsonb: the rule's output), `machines.status_at`.
+- `machines.status` (text), `machines.state` (jsonb: the rule's output), `machines.status_at` (the time of its last
+  status event; empty until it has one).
 - `machine_events`: `machine_id`, `at`, `kind`, `from` and `to` (jsonb states), `actor` and `action` (from
   `katz.actor`/`katz.action`, as equipment history records them), `source_table`, `source_id`.
 - Event kinds, from the change of status or place: `received`, `placed`, `moved` (account to account), `put_back`,
   `pulled` (for a job), `returned` (to stock), `to_rebuild`, `from_rebuild`, `moved_in_warehouse` (site or spot),
   `sold`, `retired`, `removed`, `gone`, `merged`, `changed` (anything else). A change of `also_in_warehouse` alone
-  updates the state without an event.
+  updates the state without an event. `put_back` only onto the account it was retired from; retired at A and added at
+  B is `retired`, then `placed`. A record after every record was gone is `received`.
+- The same account: by its id when both states have one, else by name in any capitals. A customer rename or merge
+  (`customer-identity.ts`) tags its writes with the action `rename`, so the state follows the new name or id with no
+  event, and equipment history reads "Account renamed" rather than "Moved" (review fix, 12/2).
 
 ## How it's kept up to date
 
 Deferred row triggers (like M2's follow triggers) on `account_equipment`, `account_equipment_retired`, `assets` and
 `rebuild_machines` call `katz_machine_refresh(machine_id, table, id)` for the old and new machine of each changed row,
-when the columns the rule reads change. A trigger on `machines.merged_into` refreshes both machines. The refresh
+when the columns the rule reads change. They fire on every update and compare the columns themselves, because a
+record's machine changes in its own BEFORE trigger on a serial edit, which an "update of" trigger doesn't see. A
+trigger on `machines.merged_into` refreshes both machines, and one on `rebuilds.title` refreshes the machines on it. The refresh
 compares the fresh state with the stored one and writes the event only on a change. It only ever writes `machines` and
 `machine_events`; a failure inside it is caught and logged so it can never block a save (a stale status shows on Link
 Check instead).
 
-The migration fills every machine's current state, with no events.
+The migration fills every machine's current state, with no events. Like 0138–0148, it waits at most 15s for a lock.
 
 ## What you see
 

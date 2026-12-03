@@ -99,6 +99,21 @@ test("an account unit: placed, retired, put back, with who did it", async () => 
   }
 });
 
+test("retired from one account and added at another: retired, then placed (two events until M5)", async () => {
+  const { pg, sql, q } = await fresh();
+  try {
+    await q("insert into directory_customers (name, account_number) values ('ZZ Other Cafe', 'ZZ-2')");
+    const added = await E.addEquipmentUnit(sql, CAFE, { model: MODEL, serial: "ZZITCB083078" });
+    const m = await machineOf(q, "account_equipment", added.id);
+    await removeEquipmentUnit(H.asActor(sql, "boss.zz", "retire"), added.id, { userId: "u_boss", name: "boss.zz" });
+    const again = await E.addEquipmentUnit(sql, "ZZ Other Cafe", { model: MODEL, serial: "ZZITCB083078" });
+    assert.equal(await machineOf(q, "account_equipment", again.id), m);
+    assert.deepEqual(await kinds(q, m), ["placed", "retired", "placed"]);
+  } finally {
+    await pg.close();
+  }
+});
+
 test("a warehouse unit pulled onto a refurb and stocked: to_rebuild, from_rebuild", async () => {
   const { pg, sql, q } = await fresh();
   try {
