@@ -76,3 +76,9 @@ test("the roster card says any Admin can edit it, and shows the roster-admin pic
   assert.doesNotMatch(card, /Only you can add or remove names/);
   assert.match(card, /roster\.data\.isOwner &&/);
 });
+
+test("fix (Grokatron, 12/3): the Sales Reps card says any Admin can edit it, not only you", () => {
+  const card = src("src/components/desk/reps-editor.tsx");
+  assert.match(card, /Any Admin can add or remove names/);
+  assert.doesNotMatch(card, /only you can add or remove names/i);
+});

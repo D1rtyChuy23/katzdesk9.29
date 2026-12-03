@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye } from "lucide-react";
 import { getMyAccess } from "@/lib/ops/access";
 import { listTechs } from "@/lib/ops/roster";
-import { serializeViewAs, VIEW_AS_COOKIE, VIEW_AS_ROLES, type ViewAsRole } from "@/lib/view-as";
+import { serializeViewAs, showViewAs, VIEW_AS_COOKIE, VIEW_AS_ROLES, type ViewAsRole } from "@/lib/view-as";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 
@@ -54,7 +54,7 @@ export function ViewAsSection() {
   const me = useQuery({ queryKey: ["access", "me"], queryFn: () => getMyAccess() });
   const [role, setRole] = useState<ViewAsRole>("service");
   const [tech, setTech] = useState("");
-  const show = !!me.data && (me.data.isAdmin || !!me.data.viewAs);
+  const show = showViewAs(me.data);
   const roster = useQuery({ queryKey: ["roster"], queryFn: () => listTechs(), enabled: show });
   if (!show) return null;
   const techs = (roster.data?.techs ?? []).filter((t) => t.active);
