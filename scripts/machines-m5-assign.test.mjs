@@ -1,0 +1,115 @@
+// M5 (Chuy approved 12/3): a stock Assign is one step. The request's decision, the warehouse record and the account
+// unit save together or not at all, and the unit lands on the warehouse record's machine, serial or not. Made-up data.
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { test } from "node:test";
+
+await register("./node-resolve-hook.mjs", import.meta.url);
+process.env.DATABASE_URL ||= "postgres://127.0.0.1:9/katzdesk-test-unused";
+
+const { machinesDb, CAFE, OTHER, MODEL } = await import("./machines-test-db.mjs");
+const S = await import("../src/lib/ops/stock-actions.ts");
+
+async function db() {
+  const d = await machinesDb();
+  await S.ensureStockSchema(d.sql);
+  return d;
+}
+const asset = async (q, serial, model = MODEL) =>
+  (
+    await q(
+      "insert into assets (kind, model, serial, qty, site, pallet, level, line_no, status) values ('equip', $1, $2, 1, 'barn-back', 'A', 1, 1, 'ready') returning id, machine_id",
+      [model, serial],
+    )
+  )[0];
+const unitOn = async (q, customer, serial, model = MODEL) =>
+  (
+    await q("insert into account_equipment (customer, catalog_model, equipment_name, serial, serial_key) values ($1, $2, $2, $3, katz_serial_key($3)) returning id, machine_id", [
+      customer,
+      model,
+      serial,
+    ])
+  )[0];
+const kinds = async (q, mid) => (await q("select kind from machine_events where machine_id = $1 order by id", [mid])).map((r) => r.kind);
+const unitsOn = (q, customer) => q("select id, serial, machine_id from account_equipment where customer = $1 order by id", [customer]);
+
+test("a direct Assign is one step: approved request, record at the account, unit on the record's machine, one placed", async () => {
+  const { q, sql, close } = await db();
+  try {
+    const a = await asset(q, null, "Test grinder");
+    const out = await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_boss");
+    assert.equal(out.pending, false);
+    const [u] = await unitsOn(q, CAFE);
+    assert.equal(u.machine_id, a.machine_id, "the unit is the record's machine");
+    assert.deepEqual(await kinds(q, a.machine_id), ["received", "placed"]);
+    assert.deepEqual(await q("select status from asset_stock_actions where asset_id = $1", [a.id]), [{ status: "approved" }]);
+    const [h] = await q("select actor, action from equipment_history where unit_id = $1 order by id limit 1", [u.id]);
+    assert.deepEqual(h, { actor: "boss.zz", action: "assign" });
+  } finally {
+    await close();
+  }
+});
+
+test("an approved request is one step", async () => {
+  const { q, sql, close } = await db();
+  try {
+    const a = await asset(q, null, "Test grinder");
+    assert.equal((await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_wh")).pending, true);
+    await S.decideStockActionFor(sql, { id: a.id, decision: "approve" }, "u_boss");
+    const [u] = await unitsOn(q, CAFE);
+    assert.equal(u.machine_id, a.machine_id);
+    assert.deepEqual(await kinds(q, a.machine_id), ["received", "placed"]);
+    assert.deepEqual(await q("select status from asset_stock_actions where asset_id = $1", [a.id]), [{ status: "approved" }]);
+  } finally {
+    await close();
+  }
+});
+
+test("a failure in the unit save keeps none of it", async () => {
+  const { q, sql, close } = await db();
+  try {
+    const a = await asset(q, "ZZ-LK-1");
+    const u = await unitOn(q, OTHER, "ZZ-LK-1");
+    await q("update account_equipment set locked_at = now(), locked_by = 'boss.zz' where id = $1", [u.id]);
+    await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_wh");
+    await assert.rejects(S.decideStockActionFor(sql, { id: a.id, decision: "approve" }, "u_boss"), /lock/i);
+    assert.deepEqual(await q("select status from asset_stock_actions where asset_id = $1", [a.id]), [{ status: "pending" }]);
+    assert.deepEqual((await q("select status, site, pallet, level, line_no from assets where id = $1", [a.id]))[0], {
+      status: "ready",
+      site: "barn-back",
+      pallet: "A",
+      level: 1,
+      line_no: 1,
+    });
+    assert.equal((await q("select customer from account_equipment where id = $1", [u.id]))[0].customer, OTHER);
+  } finally {
+    await close();
+  }
+});
+
+test("a serial on another account moves here, keeping its id, with a moved event", async () => {
+  const { q, sql, close } = await db();
+  try {
+    const u = await unitOn(q, OTHER, "ZZ-MV-1");
+    const a = await asset(q, "ZZ-MV-1");
+    await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_boss");
+    assert.equal((await q("select customer from account_equipment where id = $1", [u.id]))[0].customer, CAFE);
+    assert.equal((await kinds(q, a.machine_id)).at(-1), "moved");
+  } finally {
+    await close();
+  }
+});
+
+test("a blank unit taking the serial joins the record's machine", async () => {
+  const { q, sql, close } = await db();
+  try {
+    const blank = await unitOn(q, CAFE, null);
+    const a = await asset(q, "ZZ-BL-1");
+    await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_boss");
+    const [u] = await unitsOn(q, CAFE);
+    assert.deepEqual({ id: u.id, serial: u.serial, machine_id: u.machine_id }, { id: blank.id, serial: "ZZ-BL-1", machine_id: a.machine_id });
+    assert.equal((await q("select merged_into from machines where id = $1", [blank.machine_id]))[0].merged_into, a.machine_id);
+  } finally {
+    await close();
+  }
+});

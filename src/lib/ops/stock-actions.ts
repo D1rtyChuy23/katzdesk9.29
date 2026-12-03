@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { isAdminAccount } from "@/lib/ops/admin-role";
 import { z } from "zod";
-import { getSql, type Sql } from "@/lib/db";
+import { getSql, oneStep, type Sql } from "@/lib/db";
 import { deskMiddleware } from "@/lib/ops/access";
 import { serialKey } from "@/lib/ops/account-equip";
 import { assertUnlocked } from "@/lib/ops/equipment-lock";
@@ -34,6 +34,8 @@ type AssetRow = {
   stock_hold: string | null;
   locked_at?: unknown;
   locked_by?: string | null;
+  /** Its machine (M1): an account unit made from it lands on the same one (M5). */
+  machine_id?: number | null;
 };
 
 type ActionRow = {
@@ -106,7 +108,7 @@ async function actorOf(sql: Sql, userId: string) {
   };
 }
 
-const ASSET_COLS = `id, model, serial, status, site, pallet, level, line_no, notes, purpose, sold_to, stock_hold, locked_at, locked_by`;
+const ASSET_COLS = `id, model, serial, status, site, pallet, level, line_no, notes, purpose, sold_to, stock_hold, locked_at, locked_by, machine_id`;
 
 async function loadAsset(sql: Sql, id: number): Promise<AssetRow | null> {
   const rows = await sql.query<AssetRow>(`select ${ASSET_COLS} from assets where id = $1`, [id]);
@@ -228,7 +230,19 @@ async function finalizeRemove(sql: Sql, row: AssetRow, reason: string, note: str
 }
 
 /** `customerId`: the account the unit goes on with its name (C6; listedAccountOf). */
-async function putOnAccount(sql: Sql, customer: string, model: string, serial: string | null, notes: string | null, customerId: number | null) {
+/**
+ * The warehouse unit on the account. Its unit lands on the record's machine (M5): a new unit is made on it, and a unit
+ * that takes the serial joins it by M1's serial rule. A unit with the serial on another account moves here in place.
+ */
+async function putOnAccount(
+  sql: Sql,
+  customer: string,
+  model: string,
+  serial: string | null,
+  notes: string | null,
+  customerId: number | null,
+  machineId: number | null = null,
+) {
   const key = serialKey(serial);
   const electrical = electricalFrom(notes);
   if (key) {
@@ -264,9 +278,9 @@ async function putOnAccount(sql: Sql, customer: string, model: string, serial: s
     }
   }
   await sql.query(
-    `insert into account_equipment (customer, customer_id, catalog_model, equipment_name, serial, serial_key, electrical)
-     values ($1, $6, $2, $2, $3, $4, $5)`,
-    [customer, model, serial?.trim() || null, key || null, electrical, customerId],
+    `insert into account_equipment (customer, customer_id, catalog_model, equipment_name, serial, serial_key, electrical, machine_id)
+     values ($1, $6, $2, $2, $3, $4, $5, $7)`,
+    [customer, model, serial?.trim() || null, key || null, electrical, customerId, machineId],
   );
 }
 
@@ -307,7 +321,7 @@ async function finalizeAssign(
       where id = $1`,
     [row.id, status, site, customer, purpose, withLine(row.notes, line), customerId],
   );
-  await putOnAccount(sql, customer, row.model, row.serial, row.notes, customerId);
+  await putOnAccount(sql, customer, row.model, row.serial, row.notes, customerId, row.machine_id ?? null);
 }
 
 /**
@@ -466,67 +480,72 @@ export const requestStockAssign = createServerFn({ method: "POST" })
   .middleware([deskMiddleware])
   .validator((d: z.infer<typeof assignInput>) => assignInput.parse(d))
   .handler(async ({ data, context }): Promise<{ pending: boolean; customer: string }> => {
-    const sql = await ready();
-    const role = await requireStock(sql, context.userId);
-    const who = await actorOf(sql, context.userId);
-    const row = await loadAsset(sql, data.id);
-    if (!row) throw new Error("Unit not found");
-    await assertUnlocked(sql, row);
-    if (!isWarehouseStockPlace(row.site)) {
-      throw new Error("Assign starts from a unit on a rack, in staging, training, or the lobby.");
-    }
-    if (row.stock_hold) throw new Error("This unit is already waiting on approval.");
-    if (await pendingFor(sql, row.id)) throw new Error("This unit is already waiting on approval.");
-    const customer = await resolveCustomer(sql, data.customer);
-    const placeSite = resolveSite(data.site);
-    const warehouse = role.warehouse && !role.admin;
-    if (warehouse) {
-      await insertAction(
-        sql,
-        row,
-        "assign",
-        "pending",
-        { customer, placeSite },
-        context.userId,
-        who.name,
-        null,
-        null,
-      );
-      await sql.query(
-        `update assets set
-            stock_hold = 'assign',
-            stock_hold_customer = $2,
-            stock_hold_reason = null,
-            stock_hold_note = null,
-            stock_hold_by = $3,
-            updated_at = now()
-          where id = $1`,
-        [row.id, customer, context.userId],
-      );
-      await notifyAdminsStockRequest(sql, context.userId, {
-        id: row.id,
-        model: row.model,
-        serial: row.serial,
-        slot: slotOf(row),
-        kind: "assign",
-        customer,
-      });
-      return { pending: true, customer };
-    }
+    return assignStockFor(await ready(), data, context.userId);
+  });
+
+/** An Assign: a warehouse person's waits for an admin; anyone else's is done here, as one step (M5). */
+export async function assignStockFor(
+  sql: Sql,
+  data: z.infer<typeof assignInput>,
+  userId: string,
+): Promise<{ pending: boolean; customer: string }> {
+  const role = await requireStock(sql, userId);
+  const who = await actorOf(sql, userId);
+  const row = await loadAsset(sql, data.id);
+  if (!row) throw new Error("Unit not found");
+  await assertUnlocked(sql, row);
+  if (!isWarehouseStockPlace(row.site)) {
+    throw new Error("Assign starts from a unit on a rack, in staging, training, or the lobby.");
+  }
+  if (row.stock_hold) throw new Error("This unit is already waiting on approval.");
+  if (await pendingFor(sql, row.id)) throw new Error("This unit is already waiting on approval.");
+  const customer = await resolveCustomer(sql, data.customer);
+  const placeSite = resolveSite(data.site);
+  const warehouse = role.warehouse && !role.admin;
+  if (warehouse) {
     await insertAction(
       sql,
       row,
       "assign",
-      "approved",
+      "pending",
       { customer, placeSite },
-      context.userId,
+      userId,
       who.name,
-      context.userId,
-      who.name,
+      null,
+      null,
     );
-    await finalizeAssign(sql, row, customer, placeSite, who.name, who.name);
-    return { pending: false, customer };
-  });
+    await sql.query(
+      `update assets set
+          stock_hold = 'assign',
+          stock_hold_customer = $2,
+          stock_hold_reason = null,
+          stock_hold_note = null,
+          stock_hold_by = $3,
+          updated_at = now()
+        where id = $1`,
+      [row.id, customer, userId],
+    );
+    await notifyAdminsStockRequest(sql, userId, {
+      id: row.id,
+      model: row.model,
+      serial: row.serial,
+      slot: slotOf(row),
+      kind: "assign",
+      customer,
+    });
+    return { pending: true, customer };
+  }
+  // One step (M5): the approved request, the warehouse record and the account unit, or none of them.
+  await oneStep(
+    sql,
+    async (tx) => {
+      await insertAction(tx, row, "assign", "approved", { customer, placeSite }, userId, who.name, userId, who.name);
+      await finalizeAssign(tx, row, customer, placeSite, who.name, who.name);
+    },
+    { actor: who.name, action: "assign" },
+  );
+  return { pending: false, customer };
+}
 
 const decideInput = z.object({
   id: z.number().int().positive(),
@@ -537,42 +556,56 @@ export const decideStockAction = createServerFn({ method: "POST" })
   .middleware([deskMiddleware])
   .validator((d: z.infer<typeof decideInput>) => decideInput.parse(d))
   .handler(async ({ data, context }): Promise<{ ok: true }> => {
-    const sql = await ready();
-    const who = await actorOf(sql, context.userId);
-    if (!who.admin) throw new Error("Only an admin can approve this.");
-    const action = await pendingFor(sql, data.id);
-    if (!action) throw new Error("This unit is not waiting on approval.");
-    if (action.asked_by === context.userId) throw new Error("You can’t approve your own request.");
-    const row = await loadAsset(sql, data.id);
-    if (!row) throw new Error("Unit not found");
-    if (data.decision === "reject") {
-      await sql.query(
-        `update asset_stock_actions set
-            status = 'rejected',
-            decided_by = $2,
-            decided_name = $3,
-            decided_at = now()
-          where id = $1`,
-        [action.id, context.userId, who.name],
-      );
-      await clearHold(sql, row.id);
-      return { ok: true };
-    }
-    if (action.kind === "remove") {
-      await assertRemovable(sql, row);
-      await finalizeRemove(sql, row, action.reason || "Removed", (action.note ?? "").trim(), action.asked_name || "Warehouse", who.name);
-    } else {
-      const customer = await accountForApproval(sql, action.customer, action.customer_id ?? null);
-      await finalizeAssign(sql, row, customer, action.place_site, action.asked_name || "Warehouse", who.name, action.customer_id ?? null);
-    }
+    return decideStockActionFor(await ready(), data, context.userId);
+  });
+
+/** An admin's approve or reject of a pending request; an approved Assign is one step (M5). */
+export async function decideStockActionFor(sql: Sql, data: z.infer<typeof decideInput>, userId: string): Promise<{ ok: true }> {
+  const who = await actorOf(sql, userId);
+  if (!who.admin) throw new Error("Only an admin can approve this.");
+  const action = await pendingFor(sql, data.id);
+  if (!action) throw new Error("This unit is not waiting on approval.");
+  if (action.asked_by === userId) throw new Error("You can’t approve your own request.");
+  const row = await loadAsset(sql, data.id);
+  if (!row) throw new Error("Unit not found");
+  if (data.decision === "reject") {
     await sql.query(
+      `update asset_stock_actions set
+          status = 'rejected',
+          decided_by = $2,
+          decided_name = $3,
+          decided_at = now()
+        where id = $1`,
+      [action.id, userId, who.name],
+    );
+    await clearHold(sql, row.id);
+    return { ok: true };
+  }
+  const approve = (q: Sql) =>
+    q.query(
       `update asset_stock_actions set
           status = 'approved',
           decided_by = $2,
           decided_name = $3,
           decided_at = now()
         where id = $1`,
-      [action.id, context.userId, who.name],
+      [action.id, userId, who.name],
     );
-    return { ok: true };
-  });
+  if (action.kind === "remove") {
+    await assertRemovable(sql, row);
+    await finalizeRemove(sql, row, action.reason || "Removed", (action.note ?? "").trim(), action.asked_name || "Warehouse", who.name);
+    await approve(sql);
+  } else {
+    // One step (M5): the warehouse record, the account unit and the approval, or none of them.
+    await oneStep(
+      sql,
+      async (tx) => {
+        const customer = await accountForApproval(tx, action.customer, action.customer_id ?? null);
+        await finalizeAssign(tx, row, customer, action.place_site, action.asked_name || "Warehouse", who.name, action.customer_id ?? null);
+        await approve(tx);
+      },
+      { actor: who.name, action: "assign" },
+    );
+  }
+  return { ok: true };
+}
