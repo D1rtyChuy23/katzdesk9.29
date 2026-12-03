@@ -115,3 +115,29 @@ test("machinesThatWereHere reads the account's departures from the database", as
     await close();
   }
 });
+
+test("eventsInStay keeps the stay's days, the end days included", async () => {
+  const { eventsInStay } = await import("../src/lib/ops/machine-page.ts");
+  const e = (at) => ({ at, kind: "status", text: at, who: null, link: null });
+  const events = [e("2027-01-16"), e("2027-01-15 09:00"), e("2026-12-04"), e("2026-12-03 10:00"), e("")];
+  assert.deepEqual(
+    eventsInStay(events, "2026-12-04", "2027-01-15").map((x) => x.at),
+    ["2027-01-15 09:00", "2026-12-04"],
+  );
+  assert.deepEqual(
+    eventsInStay(events, null, "2026-12-04").map((x) => x.at),
+    ["2026-12-04", "2026-12-03 10:00"],
+    "before 12/2: everything up to the day it left",
+  );
+});
+
+test("the account list and the Machine page carry the stay", async () => {
+  const { readFileSync } = await import("node:fs");
+  const list = readFileSync(new URL("../src/components/desk/account-history.tsx", import.meta.url), "utf8");
+  assert.match(list, /data-testid="were-here"/);
+  assert.match(list, /listMachinesThatWereHere/);
+  assert.match(list, /Machines that were here/);
+  const page = readFileSync(new URL("../src/routes/_app/machines.$machineId.tsx", import.meta.url), "utf8");
+  assert.match(page, /data-testid="machine-stay-filter"/);
+  assert.match(page, /validateSearch/);
+});

@@ -13,6 +13,8 @@ import {
   restoreAccountEquipment,
 } from "@/lib/ops/account-equip-import";
 import { MachineLink } from "./machine-link";
+import { Link } from "@tanstack/react-router";
+import { listMachinesThatWereHere } from "@/lib/ops/machine-stays";
 import type { RetiredUnit } from "@/lib/ops/account-equip-retire";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { detectBoard } from "@/lib/ops/corrigo";
@@ -355,6 +357,7 @@ export function AccountEquipmentList({
         <p className="mt-2 text-sm text-muted-foreground">No imported equipment on this account yet.</p>
       )}
       {customer ? <RetiredUnits customer={customer} customerId={customerId ?? null} area={area} onChanged={refresh} /> : null}
+      {customer ? <WereHere customer={customer} customerId={customerId ?? null} /> : null}
       {asking ? (
         <MergeDialog
           keep={asking.keep}
@@ -493,6 +496,47 @@ function PutBackDialog({ unit, busy, onCancel, onPutBack }: { unit: RetiredUnit;
 /**
  * Machines taken off this account (11/9): each keeps its record and can be put back. Shown only when there are any.
  */
+/**
+ * "Machines that were here" (M5): machines that were on this account and left, other than by retire (those are under
+ * Retired), read from the machines' timeline (12/2 on). Each opens the Machine page for its stay.
+ */
+function WereHere({ customer, customerId }: { customer: string; customerId: number | null }) {
+  const q = useQuery({
+    queryKey: ["machines-were-here", customer.toLowerCase(), customerId],
+    queryFn: () => listMachinesThatWereHere({ data: { customer, customerId } }),
+  });
+  const rows = q.data ?? [];
+  if (!rows.length) return null;
+  return (
+    <details className="mt-3 rounded-xl border border-border bg-card" data-testid="were-here">
+      <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium max-sm:py-3">
+        Machines that were here <span className="text-muted-foreground">· {rows.length}</span>
+      </summary>
+      <ul className="divide-y divide-border border-t border-border">
+        {rows.map((r) => (
+          <li key={`${r.machineId}-${r.to}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5" data-testid="were-here-row">
+            <span className="min-w-0">
+              <span className="block font-medium">{r.model || "Machine"}</span>
+              <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                {[r.serial ? `SN ${r.serial}` : "No serial", `${r.from ? formatShortDate(r.from) : "before 12/2"} – ${formatShortDate(r.to)}`, r.wentTo].join(" · ")}
+              </span>
+            </span>
+            <Link
+              to="/machines/$machineId"
+              params={{ machineId: String(r.machineId) }}
+              search={{ ...(r.from ? { from: r.from } : {}), to: r.to, at: customer }}
+              className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground max-sm:py-2"
+              data-testid="were-here-history"
+            >
+              History ›
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function RetiredUnits({
   customer,
   customerId,
