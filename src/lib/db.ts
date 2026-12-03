@@ -156,22 +156,26 @@ export async function oneStep<T>(sql: Sql, fn: (tx: Sql) => Promise<T>, who?: { 
   return sql.transaction ? sql.transaction(fn, who) : fn(sql);
 }
 
-type PoolClient = { query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }>; release(): void };
+type PoolClient = { query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }>; release(err?: Error | boolean): void };
 
 /** A step on a `pg` Pool: one client, begin, the step, commit; a throw rolls back (keeping the step's own error). */
 export function poolBegin(pool: { connect(): Promise<PoolClient> }): Begin {
   return async <T>(fn: (run: Run) => Promise<T>): Promise<T> => {
     const client = await pool.connect();
+    // A client whose rollback failed is in an unknown state: the pool drops it rather than hand it to the next request.
+    let broken: Error | undefined;
     try {
       await client.query("begin");
       const out = await fn(async <R>(text: string, params: unknown[]) => (await client.query(text, params)).rows as R[]);
       await client.query("commit");
       return out;
     } catch (e) {
-      await client.query("rollback").catch(() => undefined);
+      await client.query("rollback").catch((r: unknown) => {
+        broken = r instanceof Error ? r : new Error(String(r));
+      });
       throw e;
     } finally {
-      client.release();
+      client.release(broken);
     }
   };
 }

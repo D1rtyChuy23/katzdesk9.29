@@ -899,17 +899,20 @@ export async function applyCorrigoRows(
               where id = $1`,
             [jobId, technician, completedAt, workDone, equipStatus, primary, complete, customer, row.workDoneFill ?? null, row.workDoneFrom ?? null],
           );
-        if (complete && !cur[0].complete) {
-          // Installed in Corrigo (M5): the row and the install's pulled warehouse records, as one step. A failure writes
-          // nothing for the row, which goes on the refused list, and the import carries on.
+        const turned = complete && !cur[0].complete;
+        let unitsMoved: Awaited<ReturnType<typeof moveInstallUnits>> | null = null;
+        if (turned) {
+          // Installed in Corrigo (M5): the row, its units on a new account, and the install's pulled warehouse records,
+          // as one step. A failure writes nothing for the row, which goes on the refused list, and the import carries on.
           try {
             await oneStep(
               sql,
               async (tx) => {
                 await writeInstall(tx);
+                if (customer !== cur[0].customer) unitsMoved = await moveInstallUnits(tx, jobId, cur[0].customer, customer);
                 await installedStep(tx, jobId, null, null);
               },
-              { actor, action: "install" },
+              { actor },
             );
           } catch (e) {
             refused.push({
@@ -924,7 +927,7 @@ export async function applyCorrigoRows(
         }
         await recordInstallWo(sql, jobId, { wo: keptWo, status: row.statusRaw, completedAt: row.completedAt, source: "corrigo", addedBy: actor });
         // A new customer takes the install's own account units with it, as the install window does.
-        const unitsMoved = customer !== cur[0].customer ? await moveInstallUnits(sql, jobId, cur[0].customer, customer) : null;
+        if (!turned && customer !== cur[0].customer) unitsMoved = await moveInstallUnits(sql, jobId, cur[0].customer, customer);
         // Completed in Corrigo: the install's new units take its date as their Install date (11/18). Corrigo fields as they were.
         if (complete) await fillInstallDatesFor(sql, jobId, actor);
         const added = !wos.some((w) => w.matchKey === matchKey);

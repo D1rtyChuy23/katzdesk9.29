@@ -942,7 +942,8 @@ export async function mergeTicketIntoInstallFor(sql: Q, userId: string, data: z.
     ]);
   }
   // Merged into an install that's already Installed (M5): the warehouse records the ticket pulled go to the account.
-  await placeInstalledRecords(sql as Sql, Number(r.install_id), userId);
+  // The merge stands either way; a record that couldn't go stays pulled, and Link Check lists it.
+  await placeInstalledRecords(sql as Sql, Number(r.install_id), userId).catch(() => undefined);
   return {
     jobId: Number(r.job_id),
     installId: Number(r.install_id),

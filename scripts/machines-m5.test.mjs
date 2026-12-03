@@ -130,3 +130,8 @@ test("a record sold on to another account since the retire is the newer word", a
     await close();
   }
 });
+
+test("fix: the fill runs before the installs trigger is made (the trigger's lock is held only at the end)", () => {
+  const src = readFileSync(new URL(M5, dir), "utf8");
+  assert.ok(src.indexOf("update machines m set state") < src.indexOf("create constraint trigger installs_machine_status"));
+});

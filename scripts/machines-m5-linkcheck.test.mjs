@@ -36,12 +36,12 @@ test("Link Check counts records pulled for an Installed install, by reason", asy
     const old = await pulledThenInstalled(sql, q, "ZZ-LO-1");
     const r = (await LC.linkCheckFor(sql, "u_boss")).machines.pulledInstalled;
     const by = Object.fromEntries(r.map((g) => [g.reason, g]));
-    assert.deepEqual(Object.keys(by).sort(), ["from before M5", "locked", "no unit to pair", "waiting on a move"]);
+    assert.deepEqual(Object.keys(by).sort(), ["can be placed", "locked", "no unit to pair", "waiting on a move"]);
     for (const [reason, rec] of [
       ["waiting on a move", waiting],
       ["locked", locked],
       ["no unit to pair", nounit],
-      ["from before M5", old],
+      ["can be placed", old],
     ]) {
       assert.equal(by[reason].count, 1, reason);
       assert.deepEqual(by[reason].samples, [{ assetId: rec.assetId, installId: rec.installId, customer: CAFE }], reason);

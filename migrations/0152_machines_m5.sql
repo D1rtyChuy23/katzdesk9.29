@@ -113,6 +113,10 @@ begin
   return jsonb_build_object('status', 'none');
 end $$;
 
+-- The fill, before the trigger below (its lock on installs is then held only at the very end): every machine whose state reads differently now, with no events and its status time as it was.
+with s as (select id, katz_machine_state(id) as st from machines)
+update machines m set state = s.st, status = s.st ->> 'status' from s where s.id = m.id and m.state is distinct from s.st;
+
 -- An install marked (or un-marked) Installed: the machines it pulled and the units it made read again.
 create or replace function katz_machine_status_install() returns trigger language plpgsql as $$
 declare
@@ -135,7 +139,3 @@ drop trigger if exists installs_machine_status on installs;
 create constraint trigger installs_machine_status
   after update of complete, equip_status on installs
   deferrable initially deferred for each row execute function katz_machine_status_install();
-
--- The fill: every machine whose state reads differently now, with no events and its status time as it was.
-with s as (select id, katz_machine_state(id) as st from machines)
-update machines m set state = s.st, status = s.st ->> 'status' from s where s.id = m.id and m.state is distinct from s.st;

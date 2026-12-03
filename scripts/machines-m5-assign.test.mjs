@@ -127,3 +127,17 @@ test("serialHolderFor names the other account, and nothing for the same one", as
     await close();
   }
 });
+
+test("fix: a placeholder serial takes no unit off another account, and lands on the record's machine", async () => {
+  const { q, sql, close } = await db();
+  try {
+    const other = await unitOn(q, OTHER, "N/A", "Test grinder");
+    const a = await asset(q, "N/A", "Test grinder");
+    await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_boss");
+    assert.equal((await q("select customer from account_equipment where id = $1", [other.id]))[0].customer, OTHER);
+    const mine = await q("select machine_id from account_equipment where customer = $1", [CAFE]);
+    assert.deepEqual(mine, [{ machine_id: a.machine_id }]);
+  } finally {
+    await close();
+  }
+});

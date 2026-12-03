@@ -142,5 +142,6 @@ export async function placeInstalledRecords(sql: Sql, installId: number, userId:
     [installId, userId],
   );
   if (!row?.done) return { placed: [], kept: [] };
-  return oneStep(sql, (tx) => installedStep(tx, installId, null, userId), { actor: row.name, action: "install" });
+  // Only who: each save in the step keeps its own history action.
+  return oneStep(sql, (tx) => installedStep(tx, installId, null, userId), { actor: row.name });
 }

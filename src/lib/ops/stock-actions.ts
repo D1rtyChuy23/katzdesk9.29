@@ -245,7 +245,9 @@ async function putOnAccount(
 ) {
   const key = serialKey(serial);
   const electrical = electricalFrom(notes);
-  if (key) {
+  // A placeholder ("N/A", "none") is no serial (0137's rule): it matches no other unit (M5).
+  const counts = key ? Boolean((await sql.query<{ c: boolean }>("select katz_serial_counts($1::text) as c", [key]))[0]?.c) : false;
+  if (counts) {
     const existing = await sql.query<{ id: number; locked_at: unknown; locked_by: string | null }>(
       "select id, locked_at, locked_by from account_equipment where serial_key = $1 order by id limit 1",
       [key],

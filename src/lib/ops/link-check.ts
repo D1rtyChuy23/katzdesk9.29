@@ -235,7 +235,8 @@ export type MachineReport = {
   mismatchesBothWays?: { today: number; byMachine: number; differ: { installId: number; customer: string; today: string; byMachine: string }[] };
   /**
    * M5: warehouse records still pulled for an install that's Installed, by why (the Installed step's own rule):
-   * waiting on a move, locked, no unit to pair, or from before M5 (old drift, which should never grow). Empty: none.
+   * waiting on a move, locked, no unit to pair, or can be placed (old drift, or one pulled onto an install that was
+   * Installed already: the step would place it). Empty: none.
    */
   pulledInstalled?: { reason: PulledInstalledReason; count: number; samples: { assetId: number; installId: number; customer: string }[] }[];
   links: { rebuildMachinesNoAsset: number; rebuildMachinesMissingAsset: number; modulesMissingUnit: number; ticketUnits: number; inspectionUnits: number };
@@ -564,8 +565,8 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
   };
 }
 
-export type PulledInstalledReason = KeptReason | "from before M5";
-const PULLED_ORDER: PulledInstalledReason[] = ["waiting on a move", "locked", "no unit to pair", "from before M5"];
+export type PulledInstalledReason = KeptReason | "can be placed";
+const PULLED_ORDER: PulledInstalledReason[] = ["waiting on a move", "locked", "no unit to pair", "can be placed"];
 
 /** Warehouse records still pulled for an Installed install, grouped by why (up to 5 samples each). */
 export async function pulledForInstalled(sql: Sql): Promise<NonNullable<MachineReport["pulledInstalled"]>> {
@@ -578,7 +579,7 @@ export async function pulledForInstalled(sql: Sql): Promise<NonNullable<MachineR
   const groups = new Map<PulledInstalledReason, NonNullable<MachineReport["pulledInstalled"]>[number]>();
   for (const r of rows) {
     const verdict = await classifyPulledRecord(sql, r, { id: Number(r.install_id), customer: r.customer, customer_id: r.customer_id });
-    const reason: PulledInstalledReason = verdict.kind === "placeable" ? "from before M5" : verdict.kind;
+    const reason: PulledInstalledReason = verdict.kind === "placeable" ? "can be placed" : verdict.kind;
     const g = groups.get(reason) ?? { reason, count: 0, samples: [] };
     g.count += 1;
     if (g.samples.length < 5) g.samples.push({ assetId: Number(r.id), installId: Number(r.install_id), customer: r.customer });

@@ -2058,7 +2058,8 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
         updated_at = now()
       where id = ${data.id}`;
 	const extra = summarize([
-		changed("status", c.equip_status, equipStatus),
+		// Turning Installed is logged once its step is done (below), so a failed step leaves no "→ Installed" line.
+		turningInstalled ? null : changed("status", c.equip_status, equipStatus),
 		changed("customer", c.customer, data.customer ?? c.customer),
 		changed("technician", c.technician, data.technician === undefined ? c.technician : data.technician),
 		changed("equipment", c.equipment, data.equipment === undefined ? c.equipment : data.equipment),
@@ -2106,7 +2107,9 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
 	}
 	// Installed now (M5): the flag, the install's units and its pulled warehouse records, as one step.
 	if (turningInstalled) {
-		await oneStep(sql, (tx: Sql) => installedStep(tx, data.id, { equipStatus, complete }, context.userId), { actor: await deskUsername(sql, context.userId), action: "install" });
+		// Only who: each save in the step keeps its own history action (a unit the list sync adds reads as added).
+		await oneStep(sql, (tx: Sql) => installedStep(tx, data.id, { equipStatus, complete }, context.userId), { actor: await deskUsername(sql, context.userId) });
+		await logActivity(sql, context.userId, "install", data.id, "updated", changed("status", c.equip_status, equipStatus));
 	}
 	// Installed (now, or already): its new units' blank install dates come from the install (11/18). A no-op otherwise.
 	await fillInstallDatesFor(sql, data.id, await deskUsername(sql, context.userId));

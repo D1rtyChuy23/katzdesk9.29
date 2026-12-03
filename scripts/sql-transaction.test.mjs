@@ -97,14 +97,16 @@ test("oneStep runs fn(sql) on a client with no transaction", async () => {
 test("poolBegin rolls back and releases on a throw, and keeps the first error", async () => {
   const calls = [];
   let released = 0;
+  let releasedWith = null;
   const client = {
     async query(text) {
       calls.push(text.split(/\s/)[0]);
       if (text === "rollback") throw new Error("zz rollback broke");
       return { rows: [] };
     },
-    release() {
+    release(err) {
       released += 1;
+      releasedWith = err ?? null;
     },
   };
   const begin = poolBegin({ connect: async () => client });
@@ -117,4 +119,5 @@ test("poolBegin rolls back and releases on a throw, and keeps the first error", 
   );
   assert.deepEqual(calls, ["begin", "select", "rollback"]);
   assert.equal(released, 1);
+  assert.ok(releasedWith instanceof Error, "a client whose rollback failed is dropped, not reused");
 });

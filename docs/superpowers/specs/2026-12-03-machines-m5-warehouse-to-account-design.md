@@ -200,7 +200,9 @@ whose install is Installed. They're counted by reason, with the first few of eac
 - **waiting on a move:** its serial is on another account;
 - **locked:** a person locked it;
 - **no unit to pair:** no serial and no unit to pair with;
-- **from before M5:** everything else. This is old drift that should stay at its number and never grow.
+- **can be placed:** everything else. That's old drift from before M5, or a record pulled onto an install that was
+  already Installed; the step would place it. (Renamed from "from before M5" after the Fable review: those later pulls
+  can make it grow.)
 
 ### 6. Checks
 
