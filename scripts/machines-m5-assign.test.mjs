@@ -113,3 +113,17 @@ test("a blank unit taking the serial joins the record's machine", async () => {
     await close();
   }
 });
+
+test("serialHolderFor names the other account, and nothing for the same one", async () => {
+  const { q, sql, close } = await db();
+  try {
+    await unitOn(q, OTHER, "ZZ-HD-1");
+    const a = await asset(q, "ZZ-HD-1");
+    assert.deepEqual(await S.serialHolderFor(sql, a.id, CAFE), { serial: "ZZ-HD-1", account: OTHER });
+    assert.equal(await S.serialHolderFor(sql, a.id, "zz other cafe"), null);
+    const none = await asset(q, null, "Test grinder");
+    assert.equal(await S.serialHolderFor(sql, none.id, CAFE), null);
+  } finally {
+    await close();
+  }
+});

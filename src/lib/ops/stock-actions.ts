@@ -547,6 +547,29 @@ export async function assignStockFor(
   return { pending: false, customer };
 }
 
+/**
+ * The account a warehouse unit's serial is on now, other than `target` (any capitals), for the Assign and Approve
+ * warnings (M5): an Assign there moves that unit here. Null when the serial is on no other account, or the unit has none.
+ */
+export async function serialHolderFor(sql: Sql, assetId: number, target: string | null): Promise<{ serial: string; account: string } | null> {
+  const rows = await sql.query<{ serial: string; account: string }>(
+    `select btrim(a.serial) as serial, e.customer as account
+       from assets a
+       join account_equipment e on katz_serial_counts(katz_serial_key(a.serial))
+                               and coalesce(nullif(e.serial_key, ''), katz_serial_key(e.serial)) = katz_serial_key(a.serial)
+      where a.id = $1 and ($2::text is null or lower(btrim(e.customer)) <> lower(btrim($2::text)))
+      order by e.id
+      limit 1`,
+    [assetId, target?.trim() || null],
+  );
+  return rows[0] ?? null;
+}
+
+export const getSerialHolder = createServerFn({ method: "GET" })
+  .middleware([deskMiddleware])
+  .validator((d: { id: number; target: string | null }) => z.object({ id: z.number().int().positive(), target: z.string().nullable() }).parse(d))
+  .handler(async ({ data }) => serialHolderFor(await ready(), data.id, data.target));
+
 const decideInput = z.object({
   id: z.number().int().positive(),
   decision: z.enum(["approve", "reject"]),
