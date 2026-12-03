@@ -168,3 +168,8 @@ test("Close's confirm says what isn't done yet (review, 12/2)", () => {
   assert.match(page, /window\.confirm\(`Close \$\{name\}\? \$\{closeWarning\(sheets\)\}/);
   assert.match(page, /<CloseSection countId=\{state\.count!\.id\} name=\{state\.count!\.name\} sheets=\{state\.sheets\} \/>/);
 });
+
+test("an untied model shows why it has no suggestion (12/2)", () => {
+  const page = src("src/routes/_app/inventory.tsx");
+  assert.match(page, /!row\.itemId && !row\.suggestion && row\.why \? <p className="text-xs text-muted-foreground">\{row\.why\}<\/p>/);
+});

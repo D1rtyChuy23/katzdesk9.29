@@ -358,6 +358,8 @@ function ModelRowView({ row, busy, onSet }: { row: ModelRow; busy: boolean; onSe
           <span className="text-xs text-amber-700">Needs an item</span>
         )}
       </div>
+      {/* Why there's no suggestion: the record to fix, or the item to search for (12/2). */}
+      {!row.itemId && !row.suggestion && row.why ? <p className="text-xs text-muted-foreground">{row.why}</p> : null}
       <Input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Search for the item" aria-label={`Item for ${row.model}`} className="h-8" />
       {term.trim().length >= 2 ? (
         <ul className="rounded-md border">

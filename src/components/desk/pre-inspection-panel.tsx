@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { getMyAccess } from "@/lib/ops/access";
 import { isDeskAdmin } from "@/lib/ops/admin-role";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, ChevronLeft, ImagePlus, Images, Pencil, Trash2, Download } from "lucide-react";
-import { ZoomableImage } from "@/components/desk/image-lightbox";
+import { PhotoGallery } from "@/components/desk/photo-gallery";
+import { inspectionSlides, neededChecks, photoFileName, type NeededMachine } from "@/lib/ops/inspection-photos";
 import { useFlushOnSave, useHideSaveBar, useSaveAll } from "@/components/desk/save-all";
 import { useLiftToasts } from "@/components/desk/toast-lift";
 import {
@@ -122,6 +123,10 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+/** Opens the photo viewer: one machine's photos (from its row or a check), or the whole visit's; at a photo or the first. */
+type OpenPhotos = (at: { equipmentId?: number; photoId?: number }) => void;
+const PhotosCtx = createContext<OpenPhotos | null>(null);
+
 export function PreInspectionPanel({ installId }: { installId: number }) {
   const qc = useQueryClient();
   const q = useQuery({
@@ -149,6 +154,18 @@ export function PreInspectionPanel({ installId }: { installId: number }) {
   }, [jump]);
 
   const openMachine = q.data?.machines.find((m) => m.equipmentId === equipmentId) ?? null;
+  // The photo viewer: which machine's photos (null: the whole visit) and which one is showing.
+  const [gallery, setGallery] = useState<{ equipmentId: number | null; index: number } | null>(null);
+  const slides = useMemo(() => {
+    const machines = q.data?.machines ?? [];
+    return inspectionSlides(gallery?.equipmentId == null ? machines : machines.filter((m) => m.equipmentId === gallery.equipmentId));
+  }, [q.data, gallery?.equipmentId]);
+  const openPhotos: OpenPhotos = ({ equipmentId, photoId }) => {
+    const machines = q.data?.machines ?? [];
+    const list = inspectionSlides(equipmentId == null ? machines : machines.filter((m) => m.equipmentId === equipmentId));
+    if (!list.length) return;
+    setGallery({ equipmentId: equipmentId ?? null, index: Math.max(0, list.findIndex((sl) => sl.photoId === photoId)) });
+  };
   // In the install window, a machine's own bar (Save, Next machine) stands in for the window's Save bar.
   useHideSaveBar(!!openMachine);
 
@@ -176,6 +193,7 @@ export function PreInspectionPanel({ installId }: { installId: number }) {
   const machine = openMachine;
 
   return (
+    <PhotosCtx.Provider value={openPhotos}>
     <section ref={sectionRef} data-testid="pre-inspection" className="relative scroll-mt-2">
       <p
         className="sticky top-0 z-10 border-b border-border bg-card px-4 py-3 text-base font-medium max-sm:py-2"
@@ -199,7 +217,14 @@ export function PreInspectionPanel({ installId }: { installId: number }) {
       ) : (
         <MachineList view={view} onOpen={setEquipmentId} onSaved={refresh} />
       )}
+      <PhotoGallery
+        slides={slides}
+        index={gallery?.index ?? null}
+        onIndex={(index) => setGallery((g) => (g ? { ...g, index } : g))}
+        onClose={() => setGallery(null)}
+      />
     </section>
+    </PhotosCtx.Provider>
   );
 }
 
@@ -237,8 +262,12 @@ function MachineList({
     onError: (e) => toast.error(e instanceof Error ? e.message : "Could not add it to the equipment list"),
   });
   const offList = view.machines.filter((m) => !m.onList).length;
+  const openPhotos = useContext(PhotosCtx);
+  const needed = neededChecks(view.machines);
+  const photoTotal = view.machines.reduce((n, m) => n + m.photoCount, 0);
   return (
     <div data-testid="machine-list">
+      <NeededSummary needed={needed} photoTotal={photoTotal} onPhotos={(at) => openPhotos?.(at)} />
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
         <div>
           <h2 className="text-xs tracking-wide text-muted-foreground uppercase">Which machine?</h2>
@@ -258,27 +287,40 @@ function MachineList({
         <ul className="mt-3 divide-y divide-border border-y border-border">
           {view.machines.map((m) => (
             <li key={m.equipmentId}>
-              <div className="flex items-stretch">
+              {/* Existing equipment: already pre-inspected, shown highlighted. */}
+              <div className={cn("flex items-stretch", m.preInspected && "border-l-4 border-primary bg-primary/10")}>
+              {/* The photo is its own button: a tap shows this machine's photos full screen (Chuy, 12/3). */}
+              <div className="flex shrink-0 items-center py-4 pl-4">
+                {m.thumb ? (
+                  <button
+                    type="button"
+                    className="relative block size-12 overflow-hidden rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    aria-label={`See ${m.name} photos (${m.photoCount})`}
+                    onClick={() => openPhotos?.({ equipmentId: m.equipmentId })}
+                    data-testid={`machine-photos-${m.equipmentId}`}
+                  >
+                    <img src={m.thumb} alt="" className="size-12 object-cover" />
+                    {m.photoCount > 1 ? (
+                      <span className="absolute right-0.5 bottom-0.5 rounded bg-ink/80 px-1 text-[10px] leading-4 font-medium text-cream">{m.photoCount}</span>
+                    ) : null}
+                  </button>
+                ) : (
+                  <span className="flex size-12 shrink-0 items-center justify-center rounded-md bg-secondary text-[10px] text-muted-foreground">
+                    No photo
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 data-testid={`inspect-machine-${m.equipmentId}`}
                 onClick={() => onOpen(m.equipmentId)}
                 data-pre={m.preInspected ? "true" : "false"}
                 className={cn(
-                  "desk-flat flex min-h-[4.5rem] w-full items-center gap-3 px-4 py-4 text-left active:bg-muted",
-                  // Phones: the row shrinks so Remove stays on screen; photo on the left, name, line and badge stacked.
-                  "max-sm:grid max-sm:min-w-0 max-sm:grid-cols-[3rem_minmax(0,1fr)] max-sm:gap-y-1",
-                  // Existing equipment: already pre-inspected, shown highlighted.
-                  m.preInspected && "border-l-4 border-primary bg-primary/10",
+                  "desk-flat flex min-h-[4.5rem] w-full items-center gap-3 py-4 pr-4 pl-3 text-left active:bg-muted",
+                  // Phones: the row shrinks so Remove stays on screen; name, line and badge stacked.
+                  "max-sm:grid max-sm:min-w-0 max-sm:grid-cols-[minmax(0,1fr)] max-sm:gap-y-1",
                 )}
               >
-                {m.thumb ? (
-                  <img src={m.thumb} alt="" className="size-12 shrink-0 rounded-md object-cover max-sm:row-span-2" />
-                ) : (
-                  <span className="flex size-12 shrink-0 items-center justify-center rounded-md bg-secondary text-[10px] text-muted-foreground max-sm:row-span-2">
-                    No photo
-                  </span>
-                )}
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-2 text-base font-medium max-sm:flex-wrap max-sm:break-words">
                     <span className="min-w-0 sm:truncate">{m.name}</span>
@@ -288,7 +330,7 @@ function MachineList({
                     {[m.preInspected ? "Existing equipment" : null, m.serial ? `SN ${m.serial}` : "No serial", m.electrical || "Electrical missing"].filter(Boolean).join(" · ")}
                   </span>
                 </span>
-                <InspectionBadge overall={m.overall} pre={m.preInspected} className="max-sm:col-start-2 max-sm:justify-self-start" />
+                <InspectionBadge overall={m.overall} pre={m.preInspected} className="max-sm:justify-self-start" />
               </button>
               <button
                 type="button"
@@ -1260,11 +1302,69 @@ function ItemRow({
   );
 }
 
-/** "water-photo-12.jpg" — the utility it was taken for, so saved photos sort themselves. */
-function photoFileName(photo: InspectionPhoto): string {
-  const ext = /^data:image\/(png|webp|gif)/.exec(photo.dataUrl)?.[1] ?? "jpg";
-  const what = (photo.category || "inspection").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  return `${what}-photo-${photo.id}.${ext}`;
+/**
+ * At the top of the machine list (Chuy, 12/3): what the site still needs, so a tech can see it before driving out.
+ * Failed checks with their notes and photos (a tap opens them full screen), then checks nobody has marked yet, and a
+ * button for every photo of the visit.
+ */
+function NeededSummary({
+  needed,
+  photoTotal,
+  onPhotos,
+}: {
+  needed: NeededMachine[];
+  photoTotal: number;
+  onPhotos: (at: { equipmentId?: number; photoId?: number }) => void;
+}) {
+  if (!needed.length && !photoTotal) return null;
+  const failed = needed.some((m) => m.failed.length);
+  return (
+    <div className="mx-4 mt-4 rounded-lg border border-border bg-muted/40 p-3" data-testid="inspection-needed">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-medium">{needed.length ? "What's needed" : "Nothing failed or left to check"}</h2>
+        {photoTotal ? (
+          <Button type="button" size="sm" variant="outline" onClick={() => onPhotos({})} data-testid="inspection-all-photos">
+            <Images className="size-4" />
+            All photos ({photoTotal})
+          </Button>
+        ) : null}
+      </div>
+      {needed.length ? (
+        <ul className="mt-2 space-y-3">
+          {needed.map((m) => (
+            <li key={m.equipmentId} data-testid={`needed-${m.equipmentId}`}>
+              <p className="text-sm font-medium">{m.machine}</p>
+              {m.failed.map((f) => (
+                <div key={f.check} className="mt-1.5 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2" data-testid="needed-failed">
+                  <p className="text-sm">
+                    <span className="font-medium text-destructive">Failed:</span> {f.check}
+                  </p>
+                  {f.notes ? <p className="mt-0.5 text-xs whitespace-pre-line text-muted-foreground">{f.notes}</p> : null}
+                  {f.photoIds.length ? (
+                    <button
+                      type="button"
+                      className="mt-1.5 inline-flex h-9 items-center gap-1.5 rounded-md text-xs font-medium text-primary underline-offset-4 hover:underline"
+                      onClick={() => onPhotos({ equipmentId: m.equipmentId, photoId: f.photoIds[0] })}
+                      data-testid="needed-photos"
+                    >
+                      <Images className="size-4" />
+                      {f.photoIds.length === 1 ? "See the photo" : `See ${f.photoIds.length} photos`}
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+              {m.notChecked.length ? (
+                <p className="mt-1 text-xs text-muted-foreground" data-testid="needed-not-checked">
+                  Not checked yet: {m.notChecked.join(", ")}
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {needed.length && !failed ? <p className="mt-2 text-xs text-muted-foreground">Nothing has failed so far.</p> : null}
+    </div>
+  );
 }
 
 function PhotoTile({
@@ -1276,16 +1376,19 @@ function PhotoTile({
   onRemove: () => void;
   pending?: boolean;
 }) {
+  const openPhotos = useContext(PhotosCtx);
   return (
     <li className="overflow-hidden rounded-md border border-border">
-      <ZoomableImage
-        src={photo.dataUrl}
-        alt={photo.caption || `${photo.category} photo`}
-        label={photo.caption || undefined}
-        imgClassName="h-24 w-full object-cover"
-        testId="inspect-photo-zoom"
-        download={photoFileName(photo)}
-      />
+      {/* A tap shows it full screen, with this machine's other photos a swipe away. */}
+      <button
+        type="button"
+        className="block w-full cursor-zoom-in focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+        aria-label={`See ${photo.caption || `${photo.category} photo`} full screen`}
+        onClick={() => openPhotos?.({ equipmentId: photo.equipmentId, photoId: photo.id })}
+        data-testid="inspect-photo-open"
+      >
+        <img src={photo.dataUrl} alt={photo.caption || `${photo.category} photo`} className="h-24 w-full object-cover" />
+      </button>
       <div className="flex items-start justify-between gap-1 px-2 py-1.5">
         <p className="min-w-0 text-[11px] text-muted-foreground">
           <span className="block truncate text-foreground">{photo.caption || "Photo"}</span>
