@@ -38,6 +38,12 @@ export interface Sql {
    * move, retire or put-back, what): the equipment history triggers read it (11/19, src/lib/ops/unit-history.ts).
    */
   as?(actor: string, action?: string | null): Sql;
+  /**
+   * Several statements as one step (M5, 12/3): `fn`'s saves are kept together or not at all. `who` names the person
+   * and the action once for every save in it (else the signed-in person of the request). Inside, `tx.as` names its own
+   * statement, and `tx.transaction` runs inline. Every save in the step must go through `tx`.
+   */
+  transaction?<T>(fn: (tx: Sql) => Promise<T>, who?: { actor: string; action?: string | null }): Promise<T>;
 }
 
 /**
@@ -76,11 +82,13 @@ const OID_DATE = 1082;
 const OID_INTERVAL = 1186;
 const identity = (v: string) => v;
 
-type Run = <T>(text: string, params: unknown[]) => Promise<T[]>;
+export type Run = <T>(text: string, params: unknown[]) => Promise<T[]>;
 
 /** Wrap a query runner in the tagged-template + `.query()` `Sql` surface. */
 /** Runs one statement after setting katz.actor and katz.action for its transaction. */
-type RunAs = <T>(actor: string, action: string, text: string, params: unknown[]) => Promise<T[]>;
+export type RunAs = <T>(actor: string, action: string, text: string, params: unknown[]) => Promise<T[]>;
+/** Opens one connection's transaction, runs `fn` with a runner bound to it, then commits, or rolls back and rethrows. */
+export type Begin = <T>(fn: (run: Run) => Promise<T>) => Promise<T>;
 
 const SET_WHO = "select set_config('katz.actor', $1, true), set_config('katz.action', $2, true)";
 const READ_ONLY = /^\s*(select|with)\b/i;
@@ -93,7 +101,7 @@ function requestActor(): string | null {
 }
 const WRITES = /\b(insert|update|delete|merge)\b/i;
 
-function toSql(given: Run, runAs?: RunAs): Sql {
+export function makeSql(given: Run, runAs?: RunAs, begin?: Begin): Sql {
   // In a signed-in request, a write to the equipment tables names its person for the history triggers.
   const run: Run = runAs
     ? <T>(text: string, params: unknown[]) => {
@@ -117,8 +125,68 @@ function toSql(given: Run, runAs?: RunAs): Sql {
   // A plain read writes nothing to record, so it skips the transaction.
   if (runAs)
     sql.as = (actor: string, action?: string | null) =>
-      toSql((text, params) => (READ_ONLY.test(text) && !WRITES.test(text) ? given(text, params) : runAs(actor, action ?? "", text, params)));
+      makeSql((text, params) => (READ_ONLY.test(text) && !WRITES.test(text) ? given(text, params) : runAs(actor, action ?? "", text, params)));
+  if (begin)
+    sql.transaction = <T>(fn: (tx: Sql) => Promise<T>, who?: { actor: string; action?: string | null }) =>
+      begin(async (run) => {
+        const actor = who?.actor ?? requestActor();
+        const own = actor ? { actor, action: who?.action ?? "" } : null;
+        if (own) await run(SET_WHO, [own.actor, own.action]);
+        return fn(stepSql(run, own));
+      });
   return sql;
+}
+
+/** The client inside a step: one connection, no transaction of its own per statement. */
+function stepSql(run: Run, own: { actor: string; action: string } | null): Sql {
+  const tx = makeSql(run);
+  tx.as = (actor: string, action?: string | null) =>
+    makeSql(async <T>(text: string, params: unknown[]) => {
+      await run(SET_WHO, [actor, action ?? ""]);
+      const rows = await run<T>(text, params);
+      await run(SET_WHO, own ? [own.actor, own.action] : ["", ""]);
+      return rows;
+    });
+  tx.transaction = <T>(fn: (inner: Sql) => Promise<T>) => fn(tx);
+  return tx;
+}
+
+/** Runs `fn` as one step when the client can (production and PGlite can), else as today, statement by statement. */
+export async function oneStep<T>(sql: Sql, fn: (tx: Sql) => Promise<T>, who?: { actor: string; action?: string | null }): Promise<T> {
+  return sql.transaction ? sql.transaction(fn, who) : fn(sql);
+}
+
+type PoolClient = { query(text: string, params?: unknown[]): Promise<{ rows: unknown[] }>; release(): void };
+
+/** A step on a `pg` Pool: one client, begin, the step, commit; a throw rolls back (keeping the step's own error). */
+export function poolBegin(pool: { connect(): Promise<PoolClient> }): Begin {
+  return async <T>(fn: (run: Run) => Promise<T>): Promise<T> => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      const out = await fn(async <R>(text: string, params: unknown[]) => (await client.query(text, params)).rows as R[]);
+      await client.query("commit");
+      return out;
+    } catch (e) {
+      await client.query("rollback").catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  };
+}
+
+/** The app's client on a PGlite database (dev, the sandbox, and the tests). */
+export function pgliteSql(pg: import("@electric-sql/pglite").PGlite): Sql {
+  return makeSql(
+    async <T>(text: string, params: unknown[]) => (await pg.query<T>(text, params)).rows,
+    async <T>(actor: string, action: string, text: string, params: unknown[]) =>
+      pg.transaction(async (tx) => {
+        await tx.query(SET_WHO, [actor, action]);
+        return (await tx.query<T>(text, params)).rows;
+      }),
+    <T>(fn: (run: Run) => Promise<T>) => pg.transaction((tx) => fn(async <R>(text: string, params: unknown[]) => (await tx.query<R>(text, params)).rows)),
+  );
 }
 
 function createNeonSql(): Promise<Sql> {
@@ -130,7 +198,7 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
     const pool = new Pool({ connectionString: databaseUrl });
-    return toSql(
+    return makeSql(
       async <T>(text: string, params: unknown[]) => {
         const res = await pool.query(text, params);
         return res.rows as T[];
@@ -150,6 +218,7 @@ function createNeonSql(): Promise<Sql> {
           client.release();
         }
       },
+      poolBegin(pool),
     );
   })().catch((err) => {
     globalRef.__pgSqlPromise__ = undefined;
@@ -230,17 +299,7 @@ async function createPgliteSql(): Promise<Sql> {
   globalRef.__pgliteMigrateChain__ = pass;
   await pass;
 
-  return toSql(
-    async <T>(text: string, params: unknown[]) => {
-      const result = await pg.query<T>(text, params);
-      return result.rows;
-    },
-    async <T>(actor: string, action: string, text: string, params: unknown[]) =>
-      pg.transaction(async (tx) => {
-        await tx.query(SET_WHO, [actor, action]);
-        return (await tx.query<T>(text, params)).rows;
-      }),
-  );
+  return pgliteSql(pg);
 }
 
 let sqlPromise: Promise<Sql> | null = null;
