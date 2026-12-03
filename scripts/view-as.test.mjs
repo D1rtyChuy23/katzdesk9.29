@@ -171,3 +171,21 @@ test("fix: a tech name with a % reads back from the cookie as the server decodes
 test("fix: Settings says some server-decided buttons may still show", () => {
   assert.match(src("src/components/desk/view-as.tsx"), /Some edit buttons the server decides may still show; saving is refused either way\./);
 });
+
+test("fix (Grokatron, 12/3): an Admin by role, without the old is_admin flag, gets View as in Settings and on the server", async () => {
+  // Settings shows the section to anyone the desk treats as an Admin (isDeskAdmin), and to anyone already previewing.
+  assert.equal(V.showViewAs({ isAdmin: false, role: "admin", viewAs: null }), true, "Admin by role");
+  assert.equal(V.showViewAs({ isAdmin: true, role: "service", viewAs: null }), true, "Admin by the old flag");
+  assert.equal(V.showViewAs({ isAdmin: false, role: "service", viewAs: null }), false, "Service");
+  assert.equal(V.showViewAs({ isAdmin: false, role: "sales", viewAs: null }), false, "Sales");
+  assert.equal(V.showViewAs({ isAdmin: false, role: "service", viewAs: { role: "service" } }), true, "while previewing, to switch or exit");
+  assert.equal(V.showViewAs(undefined), false, "not loaded yet");
+  assert.match(src("src/components/desk/view-as.tsx"), /showViewAs\(me\.data\)/);
+  // The server takes that Admin's preview too.
+  const { pg, sql, query } = await fresh();
+  await query("insert into desk_accounts (user_id, username, approved, is_admin, desk_role) values ('u-role-admin', 'zz.roleadmin', true, false, 'admin')");
+  const p = await VS.previewFromCookie(sql, "u-role-admin", cookie({ role: "service", tech: "Zz Linked Tech" }));
+  assert.equal(p?.viewAs.role, "service");
+  assert.equal(p?.tech?.userId, "u-ryan");
+  await pg.close();
+});

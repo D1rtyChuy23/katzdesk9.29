@@ -5,6 +5,7 @@
  * Shared by the browser and the server.
  */
 import type { DeskAccess } from "@/lib/ops/access";
+import { isDeskAdmin } from "@/lib/ops/admin-role";
 
 export type ViewAsRole = "service" | "sales" | "admin";
 export type ViewAs = { role: ViewAsRole; tech: string | null };
@@ -43,6 +44,14 @@ export function parseViewAs(raw: string | null | undefined): ViewAs | null {
   if (!VIEW_AS_ROLES.some((r) => r.id === role)) return null;
   const name = typeof tech === "string" ? tech.trim().replace(/\s+/g, " ") : "";
   return { role: role as ViewAsRole, tech: name && name.length <= TECH_MAX ? name : null };
+}
+
+/**
+ * Who sees Settings → View as: anyone the desk treats as an Admin (the old is_admin flag or the Admin role,
+ * isDeskAdmin), and anyone already previewing, to switch or exit. The server checks the same way (isAdminAccount).
+ */
+export function showViewAs(me: { isAdmin?: boolean | null; role?: string | null; viewAs?: unknown } | null | undefined): boolean {
+  return !!me && (isDeskAdmin(me) || !!me.viewAs);
 }
 
 export function viewAsLabel(v: ViewAs): string {

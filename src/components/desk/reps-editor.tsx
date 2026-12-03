@@ -36,7 +36,7 @@ export function RepsEditor() {
     <section className="rounded-xl border border-border bg-card p-5">
       <h2 className="font-display text-xl">Sales Reps</h2>
       <p className="mt-1 text-sm text-muted-foreground">
-        Dropdown-only list. Same lock as the service-tech roster — only you can add or remove names.
+        Dropdown-only list. Any Admin can add or remove names, the same as the service-tech roster.
       </p>
       <ul className="mt-3 divide-y divide-border">
         {(reps.data.reps ?? []).map((r) => (
