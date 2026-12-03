@@ -50,7 +50,7 @@ export function PhotoGallery({ slides, index, onIndex, onClose }: { slides: read
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-[80] bg-black/90" />
         <DialogPrimitive.Content
-          className="fixed inset-0 z-[90] flex flex-col text-white focus:outline-none"
+          className="fixed inset-0 z-[90] flex flex-col bg-black text-white focus:outline-none"
           data-testid="photo-gallery"
           aria-describedby={undefined}
           onKeyDown={(e) => {
