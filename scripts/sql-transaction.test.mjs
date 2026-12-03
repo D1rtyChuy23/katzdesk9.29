@@ -117,7 +117,7 @@ test("poolBegin rolls back and releases on a throw, and keeps the first error", 
     }),
     /zz the step's own/,
   );
-  assert.deepEqual(calls, ["begin", "select", "rollback"]);
+  assert.deepEqual(calls, ["begin", "set", "set", "select", "rollback"], "the step's lock and idle limits are set first");
   assert.equal(released, 1);
   assert.ok(releasedWith instanceof Error, "a client whose rollback failed is dropped, not reused");
 });

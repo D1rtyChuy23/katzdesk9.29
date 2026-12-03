@@ -129,3 +129,20 @@ test("the step's code uses only its tx", () => {
   const src = readFileSync(new URL("../src/lib/ops/machine-moves.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /\b(ready|getSql)\(|await import\(/);
 });
+
+test("fix: a no-serial record whose machine still has a listed unit doesn't pull the install's unit onto it", async () => {
+  const { sql, q, close } = await machinesDb();
+  try {
+    const a = await asset(q, null, "Test grinder");
+    // An earlier unit made from this record still lists it at another account.
+    await q("insert into account_equipment (customer, catalog_model, equipment_name, machine_id) values ($1, 'Test grinder', 'Test grinder', $2)", [OTHER, a.machine_id]);
+    const id = await pulledFor(sql, q, a, "Test grinder");
+    const [u] = await q("select id, machine_id from account_equipment where created_by_install = $1", [id]);
+    const out = await oneStep(sql, (tx) => installedStep(tx, id, INSTALLED, "u_boss"));
+    assert.deepEqual(out.placed, [a.id], "the record still goes to the account");
+    assert.equal((await q("select machine_id from account_equipment where id = $1", [u.id]))[0].machine_id, u.machine_id, "the install's unit keeps its own machine");
+    assert.equal((await q("select merged_into from machines where id = $1", [u.machine_id]))[0].merged_into, null);
+  } finally {
+    await close();
+  }
+});

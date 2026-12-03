@@ -80,7 +80,8 @@ export async function installedStep(
   }
   await syncInstallUnits(tx, installId);
   const records = await tx.query<PulledRecord>(
-    "select id, model, serial, machine_id, locked_by from assets where install_id = $1 and status = 'assigned' order by id",
+    // Locked for the step: a Return or Unassign at the same moment waits, so a record placed here is still pulled.
+    "select id, model, serial, machine_id, locked_by from assets where install_id = $1 and status = 'assigned' order by id for update",
     [installId],
   );
   const [{ name }] = await tx.query<{ name: string }>(
@@ -97,7 +98,15 @@ export async function installedStep(
     }
     used.add(verdict.unitId);
     // A no-serial unit joins the record's machine; its own machine, left with no record, is marked merged into it.
-    if (rec.machine_id != null && verdict.unitMachine != null && Number(verdict.unitMachine) !== Number(rec.machine_id)) {
+    // Not while another listed unit is on the record's machine (an earlier stay): two listed units never share one.
+    const joins =
+      rec.machine_id != null &&
+      verdict.unitMachine != null &&
+      Number(verdict.unitMachine) !== Number(rec.machine_id) &&
+      !(
+        await tx.query("select 1 from account_equipment where machine_id = $1 and id <> $2 limit 1", [rec.machine_id, verdict.unitId])
+      ).length;
+    if (joins) {
       await tx.query("update account_equipment set machine_id = $2, updated_at = now() where id = $1", [verdict.unitId, rec.machine_id]);
       await tx.query(
         `update machines set merged_into = $2

@@ -141,3 +141,22 @@ test("fix: a placeholder serial takes no unit off another account, and lands on 
     await close();
   }
 });
+
+test("fix: a no-serial record assigned again after a return doesn't share its machine with the unit still listed", async () => {
+  const { q, sql, close } = await db();
+  try {
+    const api = await import("../src/lib/ops/api.ts");
+    const a = await asset(q, null, "Test grinder");
+    await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_boss");
+    // Return to barn leaves the first unit on the account, as before M5.
+    await api.returnAssetToWarehouseFor(sql, { id: a.id, site: "barn-back", pallet: "A", level: 1 }, { userId: "u_boss" });
+    await S.assignStockFor(sql, { id: a.id, customer: OTHER }, "u_boss");
+    const [first] = await unitsOn(q, CAFE);
+    const [second] = await unitsOn(q, OTHER);
+    assert.equal(first.machine_id, a.machine_id, "the first unit keeps the record's machine");
+    assert.notEqual(second.machine_id, a.machine_id, "the second unit gets its own machine");
+    assert.ok(!(await kinds(q, a.machine_id)).includes("moved"), "the first machine never reads as moved away");
+  } finally {
+    await close();
+  }
+});
