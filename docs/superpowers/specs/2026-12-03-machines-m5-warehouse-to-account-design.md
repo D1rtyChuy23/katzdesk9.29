@@ -57,13 +57,17 @@ of it on the account during the time it was there." He picked a **"machines that
   `createNeonSql`), which can hold one client for several statements. PGlite has `pg.transaction`.
 - M4's deferred triggers refresh a machine's status at the end of each transaction. One transaction therefore gives
   one refresh and at most one event per machine.
-- M1's trigger keeps a no-serial record on the machine it's given (`katz_machine_for`), and merging one machine into
-  another (`machines.merged_into`) moves every row along (M2). So "this unit is that record's machine" is either
-  giving the unit the record's machine on insert, or merging the unit's machine into the record's.
+- M1's trigger keeps a no-serial record on the machine it's given (`katz_machine_for`). Marking a machine
+  `merged_into` another moves the rows that link to it (M2: ticket units, install lists, PM links, and so on), but not
+  the account unit or warehouse record that holds it. So "this unit is that record's machine" means either giving the
+  unit the record's machine on insert, or setting the unit's `machine_id` to the record's machine and then marking its
+  old machine `merged_into` the record's.
 - Install machine lists store model and serial only, with no warehouse record id. A no-serial record and its unit can
   only be paired by model.
 - Two paths mark an install Installed: the install window's save (`updateInstall`, `src/lib/ops/api.ts` ~1987) and the
-  Corrigo import (`src/lib/ops/corrigo-import.ts` ~895, which sets `equip_status`).
+  Corrigo import (`src/lib/ops/corrigo-import.ts` ~895, which sets `equip_status`). The import never builds an
+  install's account units (`syncInstallUnits`); opening the install does. The list sync skips a row whose serial is
+  on another account and notes it on the install (`inspection-api.ts` ~1243). Moving it is a move request's job.
 - High risk: migrations/ and an import (Corrigo), so the PR gets a fresh Fable review.
 
 ## Approaches
@@ -127,8 +131,10 @@ What changes in `putOnAccount`:
 ### 3. Installed
 
 When a save turns an install Installed (it wasn't before, it is after), one step does all of this:
-- **Its warehouse records** (`assets` with `install_id` = the install and `status = 'assigned'`) end the way an
-  approved Assign leaves a record:
+- **Its units first.** The step runs the install's list sync, as opening the install does, so its account units
+  exist. The Corrigo import never ran it.
+- **Each warehouse record** (`assets` with `install_id` = the install and `status = 'assigned'`) whose machine now has
+  a unit on this account ends the way an approved Assign leaves a record:
   - `status = 'at-account'`, `site = 'account'`, no rack spot;
   - `sold_to` and `sold_to_id` = the install's account;
   - the "System (assigned)" lock cleared;
@@ -136,16 +142,28 @@ When a save turns an install Installed (it wasn't before, it is after), one step
   - an activity line "Installed at <account> with install #N".
 - **No-serial pairing.** Each record with no serial is paired with a unit of the same model that has no serial and
   that this install made (`created_by_install`) or lists. The pairs go in id order, skipping units already on a
-  warehouse machine, and the unit's machine is merged into the record's. A record with no partner is left as it is,
-  and Link Check counts it (below).
-- **The Installed flag** (`complete`, `equip_status`) is written in the same step, after the records. If the step
-  fails, the install is not Installed, its records stay pulled, and the window shows the error.
+  warehouse machine and locked units. The unit's `machine_id` becomes the record's machine, and its old machine is
+  marked `merged_into` the record's, so M2 moves its rows.
+- **A record that can't go stays pulled, and Installed still goes through.** That covers three cases:
+  - its serial is on another account, waiting on a move request;
+  - a person (not "System (assigned)") has locked it;
+  - it has no serial and no unit to pair with.
+  Link Check lists each one with its reason (§5). Installed never refuses because of a record (anti-goal: a save that
+  worked now failing).
+- **The Installed flag** (`complete`, `equip_status`) is written in the same step, after the records. Only a real
+  error rolls the step back. Then the install is not Installed, its records stay pulled, and the window shows the
+  error.
 
-Both paths use it:
-- **The install window** (`updateInstall`). The step runs after the save's other writes (the list sync makes any new
-  units first). The rest of the save stays as it is.
-- **The Corrigo import.** When a row turns an install Installed, it calls the same step. Rows that don't change
-  Installed are untouched.
+Callers, all running the same step:
+- **The install window** (`updateInstall`). The step runs after the save's other writes. The rest of the save stays
+  as it is.
+- **The Corrigo import.** For a row that turns an install Installed, the row's update and the step run in one
+  transaction. A failure puts that row on the import's refused list (`refused`, with the reason), and the run carries
+  on. Rows that don't change Installed are untouched.
+- **A ticket merged into an install that's already Installed** (`ticket-install-merge.ts`). The pulled records it
+  brings over go through the step.
+- **A move request approved** (`decideMoveRequest`) for a serial whose install is already Installed. Once the unit is
+  on the account, that record goes through the step.
 
 ### 4. The M4 rule: "pulled" until it's installed
 
@@ -161,16 +179,28 @@ A deferred trigger on `installs` (update of `complete` or `equip_status`) refres
 assigned records and of the units it made, so the "placed" event comes at Installed. Same style as 0151:
 `katz_machine_refresh`, never blocking the save, and a 15s lock timeout.
 
+**A retired copy beats an at-account warehouse record (my call).** Retire doesn't touch the warehouse record. Once a
+machine shares its record (Goal 3), retiring the unit would leave it reading "At <account> (by its warehouse record)"
+with no "retired" event. In the replaced function, a retired copy with no live unit wins over a record that reads
+"account" only through `sold_to`. It doesn't win over one in stock, assigned, sold or removed. Retire itself is
+unchanged (Chuy, 12/2).
+
+**Known limit (my call).** A no-serial unit made by a pending install has its own machine until Installed pairs it.
+That machine still gets "placed" when the list is saved, and "merged" at Installed. The record's machine, which
+carries on, gets one "placed" at Installed. Pairing earlier would mean guessing by model before the install is
+done.
+
 **The fill.** The migration re-reads every machine's state, as 0151 did, with no events and `status_at` left as it is.
 Machines that now read `job` change quietly.
 
 ### 5. Link Check
 
-Under the Machines section:
-- "Pulled for an install that's Installed": the count of warehouse records with `status = 'assigned'` whose install
-  is Installed, with the first few listed (record, install #, account). This is old drift; it should stay at its
-  number and never grow.
-- "No-serial records with no unit to pair": the count, and the first few.
+Under the Machines section, "Pulled for an install that's Installed": warehouse records with `status = 'assigned'`
+whose install is Installed. They're counted by reason, with the first few of each listed (record, install #, account):
+- **waiting on a move:** its serial is on another account;
+- **locked:** a person locked it;
+- **no unit to pair:** no serial and no unit to pair with;
+- **from before M5:** everything else. This is old drift that should stay at its number and never grow.
 
 ### 6. Checks
 
@@ -179,7 +209,10 @@ Under the Machines section:
     serial, and a failure in the unit save undoing the record and the request.
   - A serial on another account: it moves in place with a "moved" event.
   - Installed through the window and through the Corrigo import: records at the account, pairing, a failure leaving
-    the install not Installed.
+    the install not Installed (the import's row on `refused`);
+  - a record that stays pulled, for each reason, with Installed still going through;
+  - a ticket merged into an Installed install, and a move request approved afterwards;
+  - retiring a unit whose machine shares an at-account record reads "Retired".
   - The rule tweak: "pulled" until Installed, then "placed" once.
   - The helper on its own: rollback, `as` inside a step, and no nesting.
 - **Live (Chuy presses, Grokatron reads):**
@@ -192,14 +225,18 @@ Under the Machines section:
 
 - **Where:** the account's equipment list, under Retired, in the account window and wherever that list shows (the
   ticket window), like Retired.
-- **What a row is.** A **stay** is one machine's time at the account:
-  - It starts with a status event whose `to_state` is at this account (status `account`).
-  - It ends with the next event for that machine whose `to_state` isn't at this account.
+- **What a row is.** A **stay** is one machine's time at the account. It's read from the departure:
+  - It ends with a status event whose `from_state` is at this account and whose `to_state` isn't.
+  - It starts with that machine's previous event, if that event put it at an account. A customer rename or merge
+    changes the account's name or id with no event, so the arrival may name the old account. With no such event, the
+    stay began before 12/2.
   - Only ended stays are listed; current machines are on the Equipment list.
   - Stays ended by `retired` are left out, because they're on Retired, where Put back lives.
+  - Stays ended by `merged` are left out. The machine wasn't moved, it became another machine record (pairing, or a
+    blank unit taking a serial), and that machine carries on.
   - A machine that came and went twice has two rows.
 - **"At this account"** uses M4's rule (`katz_machine_same_customer`): by account id when the state has one, else by
-  name in any capitals. Accounts merged into this one count as this one.
+  name in any capitals. A stay that ended at an account before it was merged away stays with that account.
 - **Row:**
   - model and serial ("no serial");
   - the dates: "12/4 – 1/15", or "before 12/2 – 1/15" when the stay began before M4's timeline;
@@ -217,9 +254,22 @@ Under the Machines section:
 - **No new table.** It's read from `machine_events`. An index on the account in `from_state`/`to_state` is the
   builder's call, if the read is slow.
 - **Checks:**
-  - tests with made-up events: a move away, back to the warehouse, sold, retired (left out), came back and left
-    again, a merged-away account, and a stay from before 12/2;
+  - tests with made-up events: a move away, back to the warehouse, sold, retired (left out), merged (left out), came
+    back and left again, an account merged into this one after the machine arrived, and a stay from before 12/2;
   - live: the list on an account that has had a move since 12/2.
+
+## Calls I made after the builder check (12/3)
+
+- Installed never refuses because of one warehouse record. A record it can't move stays pulled, and Link Check lists
+  it with the reason.
+- The step builds the install's units first (the Corrigo import never did). A serial on another account still waits
+  for its move request, and the record follows when the request is approved.
+- The Corrigo import runs each Installed row and its step together; a failure lands on its refused list.
+- A ticket merged into an Installed install sends its pulled records through the step.
+- A retired copy beats a record that's "at the account" only by its warehouse record.
+- No-serial machines are paired at Installed, not before.
+- "Were here" leaves out stays that ended in a machine merge, and reads a stay's start from the machine's previous
+  event, so a customer merge doesn't need a merged-into record.
 
 ## Left to the builder
 
