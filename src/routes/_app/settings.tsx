@@ -10,6 +10,7 @@ import { Input, Label } from "@/components/ui/input";
 import { usePrefs } from "@/components/desk/prefs-provider";
 import { AppearanceIcon } from "@/components/desk/theme-toggle";
 import { RosterEditor } from "@/components/desk/roster-editor";
+import { ViewAsSection } from "@/components/desk/view-as";
 import { RepsEditor } from "@/components/desk/reps-editor";
 import { DiscountRuleEditor } from "@/components/desk/discount-rule-editor";
 import { LaborRateEditor } from "@/components/desk/labor-rate-editor";
@@ -37,6 +38,7 @@ function Page() {
 
       <div className="mt-6 grid gap-4 lg:max-w-2xl">
         <PasswordSection />
+        <ViewAsSection />
         <RosterEditor />
         <RepsEditor />
         <DiscountRuleEditor />

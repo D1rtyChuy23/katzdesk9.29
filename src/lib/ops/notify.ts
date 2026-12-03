@@ -502,6 +502,8 @@ export const listTeammates = createServerFn({ method: "GET" })
 export const listNotifications = createServerFn({ method: "GET" })
   .middleware([deskMiddleware])
   .handler(async ({ context }): Promise<DeskNotice[]> => {
+    // "View as" (12/3): the previewed tech's pings while an Admin previews (read-only: marking read is refused).
+    const { effectiveUserId } = await import("@/lib/view-as.server");
     const sql = await getSql();
     await ensureTable(sql);
     const rows = await sql.query<{
@@ -528,7 +530,7 @@ export const listNotifications = createServerFn({ method: "GET" })
          order by created_at desc
          limit 80)
        order by created_at desc`,
-      [context.userId],
+      [effectiveUserId(context.userId)],
     );
     const targets = await resolveTargets(sql, rows);
     const out: DeskNotice[] = rows.map((r, i) => {

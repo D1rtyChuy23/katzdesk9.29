@@ -114,4 +114,8 @@ export async function forYouFor(sql: Sql, userId: string, today = todayChicago()
 
 export const getForYou = createServerFn({ method: "GET" })
   .middleware([deskMiddleware])
-  .handler(async ({ context }): Promise<ForYou> => forYouFor(await getSql(), context.userId));
+  .handler(async ({ context }): Promise<ForYou> => {
+    // "View as" (12/3): the previewed tech's sign-in while an Admin previews.
+    const { effectiveUserId } = await import("@/lib/view-as.server");
+    return forYouFor(await getSql(), effectiveUserId(context.userId));
+  });
