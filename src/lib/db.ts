@@ -166,6 +166,9 @@ export function poolBegin(pool: { connect(): Promise<PoolClient> }): Begin {
     let broken: Error | undefined;
     try {
       await client.query("begin");
+      // A step never waits on a lock for long, and a stalled one gives its locks back (M5 review).
+      await client.query("set local lock_timeout = '15s'");
+      await client.query("set local idle_in_transaction_session_timeout = '30s'");
       const out = await fn(async <R>(text: string, params: unknown[]) => (await client.query(text, params)).rows as R[]);
       await client.query("commit");
       return out;

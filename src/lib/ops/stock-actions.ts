@@ -249,7 +249,8 @@ async function putOnAccount(
   const counts = key ? Boolean((await sql.query<{ c: boolean }>("select katz_serial_counts($1::text) as c", [key]))[0]?.c) : false;
   if (counts) {
     const existing = await sql.query<{ id: number; locked_at: unknown; locked_by: string | null }>(
-      "select id, locked_at, locked_by from account_equipment where serial_key = $1 order by id limit 1",
+      // The serial guard's own rule (0137): a unit with a blank serial_key is matched by its serial.
+      "select id, locked_at, locked_by from account_equipment where coalesce(nullif(serial_key, ''), katz_serial_key(serial)) = $1 order by id limit 1",
       [key],
     );
     if (existing[0]) {
@@ -280,8 +281,11 @@ async function putOnAccount(
     }
   }
   await sql.query(
+    // The record's machine only while no listed unit is on it: a record returned and assigned again leaves its first
+    // unit on the first account, and two listed units never share one machine (M5 review).
     `insert into account_equipment (customer, customer_id, catalog_model, equipment_name, serial, serial_key, electrical, machine_id)
-     values ($1, $6, $2, $2, $3, $4, $5, $7)`,
+     values ($1, $6, $2, $2, $3, $4, $5,
+             case when not exists (select 1 from account_equipment x where x.machine_id = $7::int) then $7::int end)`,
     [customer, model, serial?.trim() || null, key || null, electrical, customerId, machineId],
   );
 }
@@ -607,13 +611,14 @@ export async function decideStockActionFor(sql: Sql, data: z.infer<typeof decide
     return { ok: true };
   }
   const approve = (q: Sql) =>
-    q.query(
+    q.query<{ id: number }>(
       `update asset_stock_actions set
           status = 'approved',
           decided_by = $2,
           decided_name = $3,
           decided_at = now()
-        where id = $1`,
+        where id = $1 and status = 'pending'
+        returning id`,
       [action.id, userId, who.name],
     );
   if (action.kind === "remove") {
@@ -627,7 +632,8 @@ export async function decideStockActionFor(sql: Sql, data: z.infer<typeof decide
       async (tx) => {
         const customer = await accountForApproval(tx, action.customer, action.customer_id ?? null);
         await finalizeAssign(tx, row, customer, action.place_site, action.asked_name || "Warehouse", who.name, action.customer_id ?? null);
-        await approve(tx);
+        // Only while it's still pending: when two admins approve at once, the second's step undoes itself.
+        if (!(await approve(tx)).length) throw new Error("This request was already decided.");
       },
       { actor: who.name, action: "assign" },
     );
