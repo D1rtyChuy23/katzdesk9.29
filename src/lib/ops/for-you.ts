@@ -61,3 +61,19 @@ export function forYouSummary(items: readonly ForYouItem[], today: string): stri
   const out = parts.filter(Boolean).join(" · ");
   return out || (items.length ? `${items.length} open, none due this week` : "Nothing open for you");
 }
+
+/** The menu pages a tech's work is on. */
+export type MenuBadgeRoute = "/service" | "/tlc" | "/pms" | "/installs";
+const ROUTE_OF: Record<ForYouKind, MenuBadgeRoute> = { service: "/service", tlc: "/tlc", pm: "/pms", install: "/installs" };
+
+/** Menu badges (12/3): how many of the tech's items on each page are overdue or due today. Pages with none are left out. */
+export function menuBadges(items: readonly ForYouItem[], today: string): Partial<Record<MenuBadgeRoute, number>> {
+  const out: Partial<Record<MenuBadgeRoute, number>> = {};
+  for (const i of items) {
+    const b = bucketOf(i.date, today);
+    if (b !== "overdue" && b !== "today") continue;
+    const r = ROUTE_OF[i.kind];
+    out[r] = (out[r] ?? 0) + 1;
+  }
+  return out;
+}
