@@ -3,6 +3,7 @@ import { getSql, type Sql } from "@/lib/db";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { isWalkIn, normalizeCustomerKey } from "@/lib/ops/customer-key";
 import { findUnitMismatches, type UnitMismatch } from "@/lib/ops/inspection-api";
+import { classifyPulledRecord, type KeptReason, type PulledRecord } from "@/lib/ops/machine-moves";
 
 /**
  * Link Check (Phase 0 of "One Record Per Machine Plan", Chuy 11/24): a read-only look at how records point at customers
@@ -232,6 +233,12 @@ export type MachineReport = {
    * claim each other first). Installs with a mismatch each way, and the installs where the two ways disagree.
    */
   mismatchesBothWays?: { today: number; byMachine: number; differ: { installId: number; customer: string; today: string; byMachine: string }[] };
+  /**
+   * M5: warehouse records still pulled for an install that's Installed, by why (the Installed step's own rule):
+   * waiting on a move, locked, no unit to pair, or can be placed (old drift, or one pulled onto an install that was
+   * Installed already: the step would place it). Empty: none.
+   */
+  pulledInstalled?: { reason: PulledInstalledReason; count: number; samples: { assetId: number; installId: number; customer: string }[] }[];
   links: { rebuildMachinesNoAsset: number; rebuildMachinesMissingAsset: number; modulesMissingUnit: number; ticketUnits: number; inspectionUnits: number };
   /**
    * The rows that name one of a machine's records, with the machine itself (phase M2), when they have the column.
@@ -433,6 +440,7 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
           )
         )[0]!
       : null;
+  const pulledInstalled = machineTable ? await pulledForInstalled(sql) : null;
   const mismatchesBothWays = statusRow && has("account_equipment", "machine_id") ? compareMismatches(...(await Promise.all([findUnitMismatches(sql), findUnitMismatches(sql, { byMachine: true })]))) : null;
   const links = {
     rebuildMachinesNoAsset: has("rebuild_machines", "asset_id") ? await count(sql, "select count(*)::int as n from rebuild_machines where asset_id is null") : 0,
@@ -549,11 +557,35 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
           }
         : {}),
       ...(mismatchesBothWays ? { mismatchesBothWays } : {}),
+      ...(pulledInstalled ? { pulledInstalled } : {}),
       ...(machineLinks.length ? { machineLinks } : {}),
       installLists: { installs: listInstalls, rows: rowsTotal, rowsWithoutUnit, rowsDangling },
     },
     tableRows,
   };
+}
+
+export type PulledInstalledReason = KeptReason | "can be placed";
+const PULLED_ORDER: PulledInstalledReason[] = ["waiting on a move", "locked", "no unit to pair", "can be placed"];
+
+/** Warehouse records still pulled for an Installed install, grouped by why (up to 5 samples each). */
+export async function pulledForInstalled(sql: Sql): Promise<NonNullable<MachineReport["pulledInstalled"]>> {
+  const rows = await sql.query<PulledRecord & { install_id: number; customer: string; customer_id: number | null }>(
+    `select a.id, a.model, a.serial, a.machine_id, a.locked_by, i.id as install_id, i.customer, i.customer_id
+       from assets a join installs i on i.id = a.install_id
+      where a.status = 'assigned' and (coalesce(i.complete, false) or coalesce(i.equip_status, '') = 'Installed')
+      order by a.id`,
+  );
+  const groups = new Map<PulledInstalledReason, NonNullable<MachineReport["pulledInstalled"]>[number]>();
+  for (const r of rows) {
+    const verdict = await classifyPulledRecord(sql, r, { id: Number(r.install_id), customer: r.customer, customer_id: r.customer_id });
+    const reason: PulledInstalledReason = verdict.kind === "placeable" ? "can be placed" : verdict.kind;
+    const g = groups.get(reason) ?? { reason, count: 0, samples: [] };
+    g.count += 1;
+    if (g.samples.length < 5) g.samples.push({ assetId: Number(r.id), installId: Number(r.install_id), customer: r.customer });
+    groups.set(reason, g);
+  }
+  return PULLED_ORDER.flatMap((reason) => (groups.has(reason) ? [groups.get(reason)!] : []));
 }
 
 /** One install's list-vs-visit mismatch in a line ("none" when the list and the visit agree). */

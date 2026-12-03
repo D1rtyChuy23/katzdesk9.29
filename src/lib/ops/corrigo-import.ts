@@ -3,7 +3,8 @@ import { dropOffAccountTicketUnits } from "@/lib/ops/ticket-units";
 import { fillInstallDatesFor } from "./install-date-fill";
 import { nextCallId } from "@/lib/ops/call-id";
 import { z } from "zod";
-import { getSql, type Sql } from "@/lib/db";
+import { getSql, oneStep, type Sql } from "@/lib/db";
+import { installedStep } from "@/lib/ops/machine-moves";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { CLOSED_CALL, CLOSED_PM } from "@/lib/ops/lookups";
 import { DEFAULT_PM_STYLE } from "@/lib/ops/pm-runbook";
@@ -890,16 +891,43 @@ export async function applyCorrigoRows(
         const complete = equipStatus === "Installed";
         // installs.wo stays the project's first WO.
         const primary = cur[0].wo?.trim() || keptWo;
-        await sql.query(
-          `update installs set
-              technician = $2, completed_at = $3, work_done = coalesce(nullif(btrim($4::text), ''), case when coalesce(btrim(work_done), '') = '' then $9::text when $10::text is not null and work_done = $10::text then $9::text else work_done end), equip_status = $5,
-              wo = $6, complete = $7, customer = $8, updated_at = now()
-            where id = $1`,
-          [jobId, technician, completedAt, workDone, equipStatus, primary, complete, customer, row.workDoneFill ?? null, row.workDoneFrom ?? null],
-        );
+        const writeInstall = (q: Sql) =>
+          q.query(
+            `update installs set
+                technician = $2, completed_at = $3, work_done = coalesce(nullif(btrim($4::text), ''), case when coalesce(btrim(work_done), '') = '' then $9::text when $10::text is not null and work_done = $10::text then $9::text else work_done end), equip_status = $5,
+                wo = $6, complete = $7, customer = $8, updated_at = now()
+              where id = $1`,
+            [jobId, technician, completedAt, workDone, equipStatus, primary, complete, customer, row.workDoneFill ?? null, row.workDoneFrom ?? null],
+          );
+        const turned = complete && !cur[0].complete;
+        let unitsMoved: Awaited<ReturnType<typeof moveInstallUnits>> | null = null;
+        if (turned) {
+          // Installed in Corrigo (M5): the row, its units on a new account, and the install's pulled warehouse records,
+          // as one step. A failure writes nothing for the row, which goes on the refused list, and the import carries on.
+          try {
+            await oneStep(
+              sql,
+              async (tx) => {
+                await writeInstall(tx);
+                if (customer !== cur[0].customer) unitsMoved = await moveInstallUnits(tx, jobId, cur[0].customer, customer);
+                await installedStep(tx, jobId, null, null);
+              },
+              { actor },
+            );
+          } catch (e) {
+            refused.push({
+              wo,
+              customer: typed,
+              reason: `Installed in Corrigo, but its warehouse records couldn't move: ${e instanceof Error ? e.message : String(e)}. Nothing written.`,
+            });
+            continue;
+          }
+        } else {
+          await writeInstall(sql);
+        }
         await recordInstallWo(sql, jobId, { wo: keptWo, status: row.statusRaw, completedAt: row.completedAt, source: "corrigo", addedBy: actor });
         // A new customer takes the install's own account units with it, as the install window does.
-        const unitsMoved = customer !== cur[0].customer ? await moveInstallUnits(sql, jobId, cur[0].customer, customer) : null;
+        if (!turned && customer !== cur[0].customer) unitsMoved = await moveInstallUnits(sql, jobId, cur[0].customer, customer);
         // Completed in Corrigo: the install's new units take its date as their Install date (11/18). Corrigo fields as they were.
         if (complete) await fillInstallDatesFor(sql, jobId, actor);
         const added = !wos.some((w) => w.matchKey === matchKey);

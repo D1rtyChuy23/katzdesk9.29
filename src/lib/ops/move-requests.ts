@@ -6,6 +6,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
+import { placeInstalledRecords } from "@/lib/ops/machine-moves";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { checked } from "@/lib/ops/checked-input";
 import { actorName } from "@/lib/ops/unit-history";
@@ -116,6 +117,13 @@ export async function decideMoveRequest(sql: Sql, userId: string, id: number, co
     const out = await pullSerial(sql, userId, { serial: r.serial, installId: Number(r.to_install_id), machineIndex, moveFrom: r.from_customer });
     if (out.needsConfirm || out.moveAsked) throw new Error(out.notice || "That serial couldn't be moved.");
     notice = out.notice;
+    // The unit is on the install's account now: if the install is already Installed, its pulled record follows (M5).
+    // The move stands either way; a record that couldn't go stays pulled, and Link Check lists it.
+    try {
+      await placeInstalledRecords(sql, Number(r.to_install_id), userId);
+    } catch (e) {
+      notice = `${notice} Its warehouse record stays pulled: ${e instanceof Error ? e.message : String(e)}`.trim();
+    }
   }
   const done = await sql.query(
     "update equipment_move_requests set decided_at = now(), decided_by = $2, decision = $3 where id = $1 and decided_at is null returning id",

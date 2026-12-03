@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { decideStockAction, requestStockAssign, requestStockRemove } from "@/lib/ops/stock-actions";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { decideStockAction, getSerialHolder, requestStockAssign, requestStockRemove } from "@/lib/ops/stock-actions";
 import { REMOVE_REASONS, isWarehouseStockPlace, removeReasonError } from "@/lib/ops/stock-action-rules";
 import { CUSTOMER_SITES } from "@/lib/ops/unit-place-rules";
 import { SITE_LABEL } from "@/lib/ops/warehouse";
@@ -109,6 +109,7 @@ export function StockActions({
             ? `Waiting to go to ${asset.stockHoldCustomer || "an account"}. Hidden there until approved.`
             : `Waiting to leave${asset.stockHoldReason ? ` · ${asset.stockHoldReason}` : ""}. Still in this slot.`}
         </span>
+        {isAdmin && outbound && asset.serial ? <SerialHolderNote assetId={asset.id} target={asset.stockHoldCustomer} verb="Approving" /> : null}
         {isAdmin ? (
           <>
             <Button type="button" size="sm" disabled={busy} data-testid="stock-approve" onClick={() => void decide("approve")}>
@@ -208,6 +209,11 @@ export function StockActions({
               ))}
             </SelectField>
           </label>
+          {asset.serial && customer.trim() ? (
+            <div className="sm:col-span-3">
+              <SerialHolderNote assetId={asset.id} target={customer.trim()} verb="Assigning" />
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-end gap-2">
             <Button type="button" size="sm" disabled={busy || !customer.trim()} data-testid="assign-confirm" onClick={() => void confirmAssign()}>
               {busy ? "Saving…" : "Confirm assign"}
@@ -224,5 +230,20 @@ export function StockActions({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** "SN … is on <account>. Assigning/Approving moves it here." when the unit's serial is on another account (M5). */
+function SerialHolderNote({ assetId, target, verb }: { assetId: number; target: string | null; verb: "Assigning" | "Approving" }) {
+  const q = useQuery({
+    queryKey: ["serial-holder", assetId, target],
+    queryFn: () => getSerialHolder({ data: { id: assetId, target } }),
+    staleTime: 30_000,
+  });
+  if (!q.data) return null;
+  return (
+    <p className="w-full text-xs font-medium text-amber-700 dark:text-amber-400" data-testid="serial-holder-note">
+      SN {q.data.serial} is on {q.data.account}. {verb} moves it here.
+    </p>
   );
 }

@@ -217,6 +217,35 @@ function Page() {
                   {` · ${fmt(r.machines.machineStatus.events)} status events`}
                 </li>
               ) : null}
+              {r.machines.pulledInstalled ? (
+                <li data-testid="link-check-pulled-installed">
+                  {/* M5: warehouse records still pulled for an install that's Installed, by why. */}
+                  Pulled for an install that's Installed:{" "}
+                  {r.machines.pulledInstalled.length ? null : "✓ none"}
+                  {r.machines.pulledInstalled.length ? (
+                    <ul className="mt-1 ml-4 list-disc space-y-0.5">
+                      {r.machines.pulledInstalled.map((g) => (
+                        <li key={g.reason}>
+                          <span className="font-medium text-amber-700 dark:text-amber-400">
+                            {fmt(g.count)} {g.reason}
+                          </span>
+                          {": "}
+                          {g.samples.map((x, i) => (
+                            <span key={x.assetId}>
+                              {i ? ", " : ""}
+                              <Link to="/installs" search={{ open: x.installId }} className="underline underline-offset-2">
+                                install #{x.installId}
+                              </Link>{" "}
+                              ({x.customer})
+                            </span>
+                          ))}
+                          {g.count > g.samples.length ? ` …and ${fmt(g.count - g.samples.length)} more` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </li>
+              ) : null}
               {r.machines.mismatchesBothWays ? (
                 <li data-testid="link-check-mismatches-both-ways">
                   {/* Phase M4's check: Equipment Mismatches counted today's way and by machine. */}

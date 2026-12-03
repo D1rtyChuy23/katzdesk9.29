@@ -134,7 +134,7 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
           .filter((x) => x.new_value && x.field !== "customer" && x.field !== "equipment_name")
           .map((x) => `${historyFieldLabel(x.field)} ${x.new_value}`)
           .reverse();
-        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : h.action === "rename" ? "Account renamed to" : `${historyActionLabel(h.action)} on`;
+        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : h.action === "rename" ? "Account renamed to" : h.action === "assign" ? "Placed from the warehouse on" : `${historyActionLabel(h.action)} on`;
         add({ at: h.at, kind: "history", text: `${verb} ${h.customer ?? "an account"}${fields.length ? `: ${fields.join(" · ")}` : ""}`, who: h.actor, link: null });
         continue;
       }
