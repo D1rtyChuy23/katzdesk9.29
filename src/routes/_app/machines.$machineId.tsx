@@ -1,10 +1,22 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { getMachinePage, MACHINE_NOT_FOUND, type MachineEvent, type MachineRecord } from "@/lib/ops/machine-page";
+import { eventsInStay, getMachinePage, MACHINE_NOT_FOUND, type MachineEvent, type MachineRecord } from "@/lib/ops/machine-page";
+import { formatShortDate } from "@/lib/ops/clock";
 import { notLoadedText } from "@/lib/ops/load-problem";
 import { OpenLink } from "@/components/desk/open-link";
 
-export const Route = createFileRoute("/_app/machines/$machineId")({ component: Page });
+/** One stay at an account (M5, "Machines that were here"): the days it was there, and the account. */
+type MachineSearch = { from?: string; to?: string; at?: string };
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export const Route = createFileRoute("/_app/machines/$machineId")({
+  validateSearch: (s: Record<string, unknown>): MachineSearch => ({
+    ...(typeof s.from === "string" && DAY.test(s.from) ? { from: s.from } : {}),
+    ...(typeof s.to === "string" && DAY.test(s.to) ? { to: s.to } : {}),
+    ...(typeof s.at === "string" && s.at.trim() ? { at: s.at.trim().slice(0, 200) } : {}),
+  }),
+  component: Page,
+});
 
 const KIND_LABEL: Record<MachineEvent["kind"], string> = {
   history: "Equipment",
@@ -27,6 +39,7 @@ const KIND_LABEL: Record<MachineEvent["kind"], string> = {
  */
 function Page() {
   const { machineId } = Route.useParams();
+  const stay = Route.useSearch();
   const id = Number(machineId);
   const valid = Number.isInteger(id) && id > 0;
   const q = useQuery({ queryKey: ["machine-page", id], queryFn: () => getMachinePage({ data: { id } }), enabled: valid });
@@ -101,9 +114,18 @@ function Page() {
 
           <section className="mt-6" data-testid="machine-timeline">
             <h2 className="text-lg font-medium">History</h2>
-            {m.events.length ? (
+            {stay.to ? (
+              <p className="mt-1 text-xs text-muted-foreground" data-testid="machine-stay-filter">
+                Showing {stay.from ? formatShortDate(stay.from) : "before 12/2"} – {formatShortDate(stay.to)}
+                {stay.at ? ` at ${stay.at}` : ""} ·{" "}
+                <Link to="/machines/$machineId" params={{ machineId }} search={{}} className="underline underline-offset-2 hover:text-foreground">
+                  Show all
+                </Link>
+              </p>
+            ) : null}
+            {(stay.to ? eventsInStay(m.events, stay.from ?? null, stay.to) : m.events).length ? (
               <ol className="mt-2 divide-y divide-border border-t border-border">
-                {m.events.map((e, i) => (
+                {(stay.to ? eventsInStay(m.events, stay.from ?? null, stay.to) : m.events).map((e, i) => (
                   <li key={i} className="py-2 text-sm sm:flex sm:items-baseline sm:gap-3" data-testid="machine-event">
                     {/* On a phone the day and kind sit above the line, so the line keeps the full width. */}
                     <span className="flex gap-3 text-xs text-muted-foreground sm:w-60 sm:shrink-0">

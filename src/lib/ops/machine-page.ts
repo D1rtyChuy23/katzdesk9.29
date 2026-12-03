@@ -69,6 +69,17 @@ async function machineIds(sql: Sql, id: number): Promise<number[]> {
   return rows.map((r) => Number(r.id));
 }
 
+/**
+ * A machine's History for one stay at an account (M5, "Machines that were here"): the events from the day it came to
+ * the day it left, both days included (from null: everything up to the day it left). Undated events are left out.
+ */
+export function eventsInStay(events: MachineEvent[], from: string | null, to: string): MachineEvent[] {
+  return events.filter((e) => {
+    const day = e.at.slice(0, 10);
+    return day !== "" && day >= (from ?? "0000-00-00") && day <= to;
+  });
+}
+
 export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage> {
   const [m] = await sql.query<{ id: number; serial: string | null; model: string | null; merged_into: number | null; state: unknown; status_at: string | null }>(
     `select id, serial, model, merged_into, state, ${AT("status_at")} as status_at from machines where id = $1`,
