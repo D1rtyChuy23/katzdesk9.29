@@ -144,3 +144,23 @@ test("For You: the linked tech's open tickets, PMs and installs; nothing for a s
   const none = await forYouFor(sql, "u-jesus", "2026-12-03");
   assert.deepEqual([none.tech, none.items], [null, []]);
 });
+
+test("review fixes: an unapproved tech doesn't keep the other's ping from going; one tech per sign-in; nothing for a duplicate", async () => {
+  const { sql, id, inbox } = await fresh();
+  await setTechAccountFor(sql, { id: await id("Jesus Garcia"), userId: "u-jesus" });
+  await sql.query("update desk_accounts set approved = false where user_id = 'u-jesus'"); // his link stays on the roster
+  const t = await openTicketFor(sql, { kind: "service", customer: "Test Cafe", received: "2026-12-01", technician: null });
+  await updateJobFor(sql, { id: t.id, technician: "Oliver Garcia" }, "u-owner");
+  await updateJobFor(sql, { id: t.id, technician: "Jesus Garcia" }, "u-owner");
+  assert.deepEqual((await inbox("u-oliver")).map((n) => n.body.slice(0, 11)), ["You're on S", "You're off "]);
+  assert.deepEqual(await inbox("u-jesus"), []);
+  // The unique index is there on a database the app made (not only through the migration).
+  const idx = await sql.query("select indexname from pg_indexes where tablename = 'desk_techs' and indexname = 'desk_techs_user_uidx'");
+  assert.equal(idx.length, 1);
+  await assert.rejects(sql.query("update desk_techs set user_id = 'u-oliver' where name = 'Lance Oden'"), /unique|duplicate/i);
+  // A ticket flagged as a duplicate: hidden from the lists, so no ping.
+  const d = await openTicketFor(sql, { kind: "service", customer: "Test Cafe", received: "2026-12-01", technician: null });
+  await sql.query("update service_jobs set duplicate_of = $1 where id = $2", [t.id, d.id]);
+  await updateJobFor(sql, { id: d.id, technician: "Oliver Garcia" }, "u-owner");
+  assert.equal((await inbox("u-oliver")).length, 2);
+});

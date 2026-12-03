@@ -30,7 +30,10 @@ export async function pingAssignment(
     if (!changes.length) return 0;
     // One small read: the roster's techs that have a sign-in (no link yet, or no column yet: nobody to tell).
     const linked = await sql
-      .query<{ name: string; user_id: string }>("select name, user_id from desk_techs where user_id is not null and active = true")
+      .query<{ name: string; user_id: string }>(
+        `select t.name, t.user_id from desk_techs t join desk_accounts a on a.user_id = t.user_id
+          where t.active = true and a.approved = true and coalesce(a.denied, false) = false`,
+      )
       .then((rows) => rows.map((r) => ({ name: r.name, userId: r.user_id })))
       .catch(() => [] as { name: string; userId: string }[]);
     if (!linked.length) return 0;
@@ -40,14 +43,19 @@ export async function pingAssignment(
     for (const change of changes) {
       const tech = linked.find((t) => sameTech(t.name, change.tech));
       if (!tech?.userId || tech.userId === opts.fromUserId) continue;
-      const res = await deliverPings(sql as Sql, {
-        fromUserId: opts.fromUserId,
-        body: assignmentPingText(change, work, String(opts.customer ?? ""), when),
-        entityType: opts.kind,
-        entityId: opts.id,
-        toUserIds: [tech.userId],
-      });
-      sent += res.sent.length;
+      // Each on its own: one that cannot be delivered never keeps the next from going.
+      try {
+        const res = await deliverPings(sql as Sql, {
+          fromUserId: opts.fromUserId,
+          body: assignmentPingText(change, work, String(opts.customer ?? ""), when),
+          entityType: opts.kind,
+          entityId: opts.id,
+          toUserIds: [tech.userId],
+        });
+        sent += res.sent.length;
+      } catch (e) {
+        console.error("[assign-pings] not sent to one tech:", e instanceof Error ? e.message : e);
+      }
     }
     return sent;
   } catch (e) {

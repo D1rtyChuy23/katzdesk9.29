@@ -1028,7 +1028,8 @@ export async function updateJobFor(sql: any, data: z.infer<typeof jobPatch>, use
 		callId: cur[0].call_id,
 		before: { technician: cur[0].technician, technician2: cur[0].technician2, date: cur[0].scheduled, time },
 		after: { technician: next.technician, technician2: next.technician2, date: next.scheduled, time },
-		closed: !!next.done || CLOSED_CALL.has(next.status)
+		// Closed, or a duplicate hidden from the lists: nobody to tell.
+		closed: !!next.done || CLOSED_CALL.has(next.status) || !!cur[0].duplicate_of
 	});
 	return { notice: await writeJobPo(sql, data.id, userId, cur[0], poWanted, vendorWanted) };
 }
@@ -1208,7 +1209,8 @@ export async function moveBoardBlockFor(sql: any, data: { type: BoardType; id: n
 		wo: cur.wo,
 		callId: ticket ? cur.call_id : null,
 		before: { technician: cur.technician, technician2: ticket ? cur.technician2 : null, date: cur[dateCol], time: cleanTime(cur.sched_time) },
-		after: { technician: tech, technician2: ticket && !(tech && sameTech(cur.technician2, tech)) ? cur.technician2 : null, date: data.date, time }
+		after: { technician: tech, technician2: ticket && !(tech && sameTech(cur.technician2, tech)) ? cur.technician2 : null, date: data.date, time },
+		closed: (ticket && !!cur.duplicate_of) || (data.type === "install" && !!cur.archived) || (data.type === "pm" && !!cur.moved_job_id)
 	});
 	return { ok: true, date: data.date, time, technician: tech };
 }
@@ -2110,7 +2112,7 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
 		wo: data.wo === undefined ? c.wo : data.wo,
 		before: { technician: c.technician, date: c.install_date, time: cleanTime(c.sched_time) },
 		after: { technician: data.technician === undefined ? c.technician : data.technician, date: data.installDate === undefined ? c.install_date : data.installDate, time: cleanTime(c.sched_time) },
-		closed: !!complete
+		closed: nowInstalled || !!c.archived
 	});
 	await logPoChange(sql, context.userId, "install", data.id, c, { po: po === undefined ? c.po : po, vendorPo: vendorPo === undefined ? c.vendor_po : vendorPo });
 	// installs.wo is the project's first WO: its work-order row follows it.

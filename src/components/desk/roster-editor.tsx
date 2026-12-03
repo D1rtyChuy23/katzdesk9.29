@@ -114,11 +114,15 @@ export function RosterEditor() {
                 data-testid="roster-tech-account"
               >
                 <option value="">No sign-in linked</option>
-                {(accounts.data ?? []).map((a) => (
-                  <option key={a.userId} value={a.userId}>
-                    {a.label}
-                  </option>
-                ))}
+                {(accounts.data ?? []).map((a) => {
+                  // Already on another tech: choosing it here takes it off that one (one tech per sign-in).
+                  const holder = techs.find((o) => o.userId === a.userId && o.id !== t.id);
+                  return (
+                    <option key={a.userId} value={a.userId}>
+                      {holder ? `${a.label} (now on ${holder.name})` : a.label}
+                    </option>
+                  );
+                })}
                 {t.userId && !(accounts.data ?? []).some((a) => a.userId === t.userId) ? <option value={t.userId}>Linked sign-in</option> : null}
               </SelectField>
               <label className="flex items-center gap-2 text-xs text-muted-foreground">

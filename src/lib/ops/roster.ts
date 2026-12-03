@@ -63,8 +63,12 @@ export async function ensureRoster(sql: Sql): Promise<void> {
       "select count(*)::int as n from information_schema.columns where table_schema = current_schema() and table_name = 'desk_techs' and column_name = 'rebuilds_only'",
     );
     if (!has[0]?.n) await sql.query("alter table desk_techs add column if not exists rebuilds_only boolean not null default false");
-    // Migration 0152, likewise: the sign-in a tech uses.
-    await sql.query("alter table desk_techs add column if not exists user_id text");
+    // Migration 0152, likewise: the sign-in a tech uses, one tech per sign-in.
+    const hasUser = await sql.query<{ n: number }>(
+      "select count(*)::int as n from information_schema.columns where table_schema = current_schema() and table_name = 'desk_techs' and column_name = 'user_id'",
+    );
+    if (!hasUser[0]?.n) await sql.query("alter table desk_techs add column if not exists user_id text");
+    await sql.query("create unique index if not exists desk_techs_user_uidx on desk_techs (user_id) where user_id is not null");
     rebuildsOnlyChecked.add(sql);
   }
   try {
@@ -387,8 +391,8 @@ export async function setTechAccountFor(sql: Sql, data: { id: number; userId: st
   await ensureRoster(sql);
   const userId = data.userId?.trim() || null;
   if (userId) {
-    const ok = await sql.query<{ approved: unknown }>("select approved from desk_accounts where user_id = $1", [userId]);
-    if (!ok[0] || !flagOn(ok[0].approved)) throw new Error("That sign-in is not an approved Desk account.");
+    const ok = await sql.query<{ approved: unknown; denied: unknown }>("select approved, denied from desk_accounts where user_id = $1", [userId]);
+    if (!ok[0] || !flagOn(ok[0].approved) || flagOn(ok[0].denied)) throw new Error("That sign-in is not an approved Desk account.");
     await sql.query("update desk_techs set user_id = null, updated_at = now() where user_id = $1 and id <> $2", [userId, data.id]);
   }
   const rows = await sql.query<{ id: number }>("update desk_techs set user_id = $2, updated_at = now() where id = $1 returning id", [data.id, userId]);

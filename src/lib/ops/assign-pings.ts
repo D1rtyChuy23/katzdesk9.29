@@ -42,7 +42,7 @@ export function assignmentChanges(before: AssignState | null, after: AssignState
   return out;
 }
 
-/** "Thu Dec 4, 9a" / "Thu Dec 4": the day (and time) the work is on. Empty when there is no day. */
+/** "Fri, Dec 4, 9a" / "Fri, Dec 4": the day (and time) the work is on. Empty when there is no day. */
 export function whenLabel(date: unknown, time?: string | null): string {
   const day = isoDayOrNull(date);
   if (!day) return "";
@@ -61,7 +61,7 @@ export function workLabel(kind: AssignKind, ref: { id: number; wo?: string | nul
   return num ? `${what} ${num}` : `${what} #${ref.id}`;
 }
 
-/** The ping's text: "You're on Service call SC-… for Ninfa's, Thu Dec 4, 9a." */
+/** The ping's text: "You're on Service call SC-… for Ninfa's, Fri, Dec 4, 9a." */
 export function assignmentPingText(change: AssignChange, work: string, customer: string, when: string): string {
   const at = customer.trim() ? ` for ${customer.trim()}` : "";
   if (change.why === "assigned") return `You're on ${work}${at}${when ? `, ${when}` : " (no day set yet)"}.`;

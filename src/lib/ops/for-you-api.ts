@@ -8,7 +8,6 @@ import type { ForYouItem } from "@/lib/ops/for-you";
 import { flagOn } from "@/lib/ops/flag";
 import { loadInspectionSummaries } from "@/lib/ops/inspection-api";
 import { isoDayOrNull } from "@/lib/ops/iso";
-import { loadTechs } from "@/lib/ops/roster";
 import { isInstalled } from "@/lib/ops/install-status";
 import { canonicalTechName, sameTech } from "@/lib/ops/tech-match";
 import { CLOSED_CALL, CLOSED_PM } from "@/lib/ops/ticket-status";
@@ -26,7 +25,12 @@ export async function forYouFor(sql: Sql, userId: string, today = todayChicago()
   const unread = Number(
     (await sql.query<{ n: number }>("select count(*)::int as n from desk_notifications where user_id = $1 and read = false", [userId]).catch(() => [{ n: 0 }]))[0]?.n ?? 0,
   );
-  const tech = (await loadTechs(sql)).find((t) => t.userId === userId && t.active);
+  // One small read (not the roster's whole setup on every refresh). No column yet: nobody is linked.
+  const tech = (
+    await sql
+      .query<{ name: string }>("select name from desk_techs where user_id = $1 and active = true order by id limit 1", [userId])
+      .catch(() => [] as { name: string }[])
+  )[0];
   if (!tech) return { tech: null, today, items: [], unread };
   const mine = (...names: unknown[]) => names.some((n) => text(n) && sameTech(text(n), tech.name));
   const other = (a: unknown, b: unknown) => {
