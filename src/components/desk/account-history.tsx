@@ -494,9 +494,6 @@ function PutBackDialog({ unit, busy, onCancel, onPutBack }: { unit: RetiredUnit;
 }
 
 /**
- * Machines taken off this account (11/9): each keeps its record and can be put back. Shown only when there are any.
- */
-/**
  * "Machines that were here" (M5): machines that were on this account and left, other than by retire (those are under
  * Retired), read from the machines' timeline (12/2 on). Each opens the Machine page for its stay.
  */
@@ -537,6 +534,9 @@ function WereHere({ customer, customerId }: { customer: string; customerId: numb
   );
 }
 
+/**
+ * Machines taken off this account (11/9): each keeps its record and can be put back. Shown only when there are any.
+ */
 function RetiredUnits({
   customer,
   customerId,
