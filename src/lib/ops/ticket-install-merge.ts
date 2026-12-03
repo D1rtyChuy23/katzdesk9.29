@@ -18,6 +18,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
+import { placeInstalledRecords } from "@/lib/ops/machine-moves";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import type { ChargeKind } from "@/lib/ops/charges";
 import { formatLongDate, todayChicago } from "@/lib/ops/clock";
@@ -940,6 +941,8 @@ export async function mergeTicketIntoInstallFor(sql: Q, userId: string, data: z.
       `${late.length === 1 ? "1 photo" : `${late.length} photos`} added to the ticket during the merge moved here too`,
     ]);
   }
+  // Merged into an install that's already Installed (M5): the warehouse records the ticket pulled go to the account.
+  await placeInstalledRecords(sql as Sql, Number(r.install_id), userId);
   return {
     jobId: Number(r.job_id),
     installId: Number(r.install_id),

@@ -5,7 +5,8 @@ import { isAdminAccount } from "@/lib/ops/admin-role";
 import { nextCallId } from "@/lib/ops/call-id";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { getSql, type Sql } from "@/lib/db";
+import { getSql, oneStep, type Sql } from "@/lib/db";
+import { installedStep } from "./machine-moves";
 import { isWalkIn } from "@/lib/ops/customer-key";
 import { accountRecordRows, customerRecordsSql } from "@/lib/ops/account-reads";
 import { readsById } from "@/lib/ops/read-by-id";
@@ -1987,6 +1988,8 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
 	const complete = data.complete === undefined ? data.equipStatus === undefined ? c.complete : isInstalled({ equipStatus }) : data.complete;
 	const wasInstalled = isInstalled({ complete: c.complete, equipStatus: c.equip_status });
 	const nowInstalled = isInstalled({ complete, equipStatus });
+	// Turning Installed is one step with its warehouse records (M5): the flag is written there, after the list is saved.
+	const turningInstalled = !wasInstalled && nowInstalled;
 	if (!wasInstalled && nowInstalled) {
 		const summary = (await loadInspectionSummaries(sql, [data.id])).get(data.id) ?? emptyInspection();
 		if (!canMarkInstalled(summary)) {
@@ -2024,7 +2027,7 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
       update installs set
         customer = ${data.customer ?? c.customer},
         equipment = ${data.equipment === undefined ? c.equipment : data.equipment},
-        equip_status = ${equipStatus},
+        equip_status = ${turningInstalled ? c.equip_status : equipStatus},
         install_date = ${data.installDate === undefined ? c.install_date : data.installDate},
         technician = ${data.technician === undefined ? c.technician : data.technician},
         wo = ${data.wo === undefined ? c.wo : data.wo},
@@ -2044,7 +2047,7 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
         serial = ${data.serial === undefined ? c.serial : data.serial},
         power_voltage = ${data.powerVoltage === undefined ? c.power_voltage : data.powerVoltage},
         machines = ${machinesJson},
-        complete = ${complete},
+        complete = ${turningInstalled ? c.complete : complete},
         duplicate_of = ${data.duplicateOf === undefined ? c.duplicate_of : data.duplicateOf},
         install_type = ${installType},
         site_contact = ${siteContact === undefined ? c.site_contact ?? null : siteContact},
@@ -2098,7 +2101,12 @@ export async function updateInstallFor(sql: any, data: UpdateInstallInput, conte
 			modelsKeptBack,
 		});
 		// A unit taken off a Ready install by this save sends it back to Not Ready, as the Remove buttons do (11/19).
-		if (unitsRemoved.length) await reopenInstall(sql, data.id, await deskUsername(sql, context.userId), unitsRemoved.join(", "));
+		// One turning Installed stays Installed, as before M5 (the reopen only ever reopened a Ready install).
+		if (unitsRemoved.length && !turningInstalled) await reopenInstall(sql, data.id, await deskUsername(sql, context.userId), unitsRemoved.join(", "));
+	}
+	// Installed now (M5): the flag, the install's units and its pulled warehouse records, as one step.
+	if (turningInstalled) {
+		await oneStep(sql, (tx: Sql) => installedStep(tx, data.id, { equipStatus, complete }, context.userId), { actor: await deskUsername(sql, context.userId), action: "install" });
 	}
 	// Installed (now, or already): its new units' blank install dates come from the install (11/18). A no-op otherwise.
 	await fillInstallDatesFor(sql, data.id, await deskUsername(sql, context.userId));
