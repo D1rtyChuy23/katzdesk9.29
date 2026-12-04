@@ -1,6 +1,7 @@
 /** Site check before an install. One record per install. */
 
 import { normalizeName } from "./norm.ts";
+import { sameCatalogModel, sameUnitModel } from "./account-equip.ts";
 import { isEspresso, isGrinder } from "./spec-defaults.ts";
 import { isEversysMachine } from "./eversys.ts";
 
@@ -357,4 +358,130 @@ export function inspectorChoices(
   const hit = options.find((o) => personKey(o.value) === personKey(cur) || normalizeName(o.label) === normalizeName(cur));
   if (hit) return { options, value: hit.value };
   return { options: [{ value: cur, label: cur }, ...options], value: cur };
+}
+
+// ── Templates (Grok through Chuy, approved by Jesus 12/4) ──────────────────────────────────────────────────────────
+// A site's pre-inspection saved once fills another install's. These are the pure rules: which machines pair up, which
+// checks are empty, and what a template machine fills on the one it pairs with. The server is preinspect-templates.ts.
+
+export type TemplateModel = { catalogModel: string; equipmentName: string };
+
+/**
+ * Machines pair by model. First by catalog model; then, for what's left, by the desk's looser same-model rule (names
+ * that read as the same model). Each machine here, in list order, takes the first template machine of its model not
+ * taken yet, so two of one model pair in list order. The rest on either side are unmatched.
+ */
+export function pairTemplateMachines(
+  template: TemplateModel[],
+  target: TemplateModel[],
+): { pairs: { template: number; target: number }[]; unmatchedTemplate: number[]; unmatchedTarget: number[] } {
+  const taken = new Set<number>();
+  const paired = new Map<number, number>();
+  const pass = (same: (m: TemplateModel, t: TemplateModel) => boolean) =>
+    target.forEach((t, ti) => {
+      if (paired.has(ti)) return;
+      const hit = template.findIndex((m, mi) => !taken.has(mi) && same(m, t));
+      if (hit < 0) return;
+      taken.add(hit);
+      paired.set(ti, hit);
+    });
+  pass((m, t) => sameCatalogModel(m.catalogModel ?? "", t.catalogModel ?? ""));
+  pass((m, t) => sameUnitModel(m, t));
+  const pairs = [...paired].sort((a, b) => a[0] - b[0]).map(([ti, mi]) => ({ template: mi, target: ti }));
+  const unmatchedTarget = target.map((_, i) => i).filter((i) => !paired.has(i));
+  const unmatchedTemplate = template.map((_, i) => i).filter((i) => !taken.has(i));
+  return { pairs, unmatchedTemplate, unmatchedTarget };
+}
+
+export type TemplateCheckState = { category: string; status: string; notes: string | null; photoCount: number };
+
+/** Nothing is on the check: no photo, no status, and no notes. Only an empty check takes a template's. */
+export function isEmptyCheck(c: TemplateCheckState | null | undefined): boolean {
+  if (!c) return true;
+  return (c.status || "Not inspected") === "Not inspected" && !(c.notes ?? "").trim() && !(c.photoCount > 0);
+}
+
+export type TemplateSkipReason =
+  | "not used by this model"
+  | "has its own"
+  | "no core hole here"
+  | "no photo for Pass"
+  | "no photo for Fail"
+  | "existing equipment: passed already";
+export type TemplateMachineFill = {
+  /**
+   * What goes on each empty check: its status, notes, and whether the template's photos for it are copied. `held` says
+   * why a template's Pass or Fail comes over as photos and notes only.
+   */
+  fills: { category: string; status: InspectionItemStatus; notes: string | null; photos: boolean; held?: string }[];
+  skipped: { category: string; why: TemplateSkipReason }[];
+  /** The unit's own fields, set only where the target has none. */
+  set: { visitKind?: "new" | "existing"; coreNeeded?: CoreHoleAnswer; note?: string };
+};
+
+/**
+ * What one template machine fills on the machine it pairs with. The form's own rules hold: Pass or Fail needs a photo,
+ * Space passes only with a Yes or No on the core hole, and the core-hole check counts only on Yes. Checks the target's
+ * model doesn't use, and checks with anything on them, are left alone. Replace counts as Existing.
+ * Visit kind (Fable review, 12/4): only Existing is ever set, and only on a machine that reads as New with no choice
+ * made (New is the default; a machine the desk reads as Existing from its install date stays Existing). A machine that
+ * is Existing gets no checks: the form hides them, and it's passed already.
+ */
+export function templateFillFor(
+  template: { visitKind: string | null; coreNeeded: string | null; note: string | null; checks: TemplateCheckState[] },
+  target: {
+    visitKind: string | null;
+    /** The account unit has a serial and an install date: the desk reads it as Existing when no one chose. */
+    alreadyInstalled?: boolean;
+    coreNeeded: string | null;
+    note: string | null;
+    uses: readonly string[];
+    checks: TemplateCheckState[];
+  },
+): TemplateMachineFill {
+  const set: TemplateMachineFill["set"] = {};
+  const kind = template.visitKind === "replace" ? "existing" : template.visitKind;
+  const now = unitKind(target.visitKind, !!target.alreadyInstalled);
+  if (kind === "existing" && !isVisitKind(target.visitKind) && now !== "existing") set.visitKind = "existing";
+  const existing = (set.visitKind ?? now) === "existing";
+  if (isCoreHoleAnswer(template.coreNeeded) && !isCoreHoleAnswer(target.coreNeeded)) set.coreNeeded = template.coreNeeded;
+  const note = (template.note ?? "").trim();
+  if (note && !(target.note ?? "").trim()) set.note = note;
+  const core = isCoreHoleAnswer(target.coreNeeded) ? target.coreNeeded : (set.coreNeeded ?? null);
+  const fills: TemplateMachineFill["fills"] = [];
+  const skipped: TemplateMachineFill["skipped"] = [];
+  for (const c of template.checks) {
+    if (existing) {
+      skipped.push({ category: c.category, why: "existing equipment: passed already" });
+      continue;
+    }
+    if (c.category === CORE_HOLE_CATEGORY ? core !== "yes" : !target.uses.includes(c.category)) {
+      skipped.push({ category: c.category, why: c.category === CORE_HOLE_CATEGORY ? "no core hole here" : "not used by this model" });
+      continue;
+    }
+    if (!isEmptyCheck(target.checks.find((t) => t.category === c.category))) {
+      skipped.push({ category: c.category, why: "has its own" });
+      continue;
+    }
+    const photos = c.photoCount > 0;
+    let status: InspectionItemStatus = isInspectionItemStatus(c.status) ? c.status : "Not inspected";
+    let held: string | undefined;
+    if ((status === "Pass" || status === "Fail") && !photos) {
+      const notes = (c.notes ?? "").trim();
+      if (!notes) {
+        skipped.push({ category: c.category, why: status === "Pass" ? "no photo for Pass" : "no photo for Fail" });
+        continue;
+      }
+      held = status === "Pass" ? "no photo for Pass" : "no photo for Fail";
+      status = "Not inspected";
+    }
+    if (c.category === "space" && status === "Pass" && !isCoreHoleAnswer(core)) {
+      held = "no core-hole answer for Pass";
+      status = "Not inspected";
+    }
+    const notes = (c.notes ?? "").trim() || null;
+    if (status === "Not inspected" && !notes && !photos) continue;
+    fills.push(held ? { category: c.category, status, notes, photos, held } : { category: c.category, status, notes, photos });
+  }
+  return { fills, skipped, set };
 }

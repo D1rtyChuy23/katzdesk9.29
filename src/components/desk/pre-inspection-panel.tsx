@@ -57,6 +57,7 @@ import { Input, Label, Textarea } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { EquipmentCombo } from "./directory-fields";
 import { LockBadge } from "./lock-badge";
+import { TemplateActions } from "./preinspect-templates";
 import { UnitPlaceField } from "./unit-place-field";
 import { toast } from "sonner";
 
@@ -277,6 +278,8 @@ function MachineList({
       <p className="px-4 pt-1 text-xs text-muted-foreground">
         Pick the unit you are standing in front of. The others stay untouched.
       </p>
+      {/* Templates (12/4): save this site's machines, checks and photos, or fill this one's empty checks from one. */}
+      <TemplateActions view={view} onSaved={onSaved} />
       {offList ? (
         <p className="mx-4 mt-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" data-testid="off-list-note">
           {offList === 1 ? "1 machine here is" : `${offList} machines here are`} not on the install's equipment list. Add each one there, or
