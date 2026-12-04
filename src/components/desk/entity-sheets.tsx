@@ -1780,17 +1780,21 @@ function InstallAssets({ installId }: { installId: number }) {
               <span className="min-w-0 truncate">
                 {a.model} · {a.serial ?? "no serial"}
                 {a.customerOwned ? ` · ${a.customerOwned}` : ""}
+                {a.status === "at-account" ? ` · at ${a.soldTo || "the account"}` : ""}
               </span>
-              <button
-                type="button"
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-background hover:text-foreground"
-                aria-label={`Remove ${a.model}`}
-                disabled={unassign.isPending}
-                onClick={() => unassign.mutate(a.id)}
-              >
-                <X className="size-3.5" />
-                Remove
-              </button>
+              {/* Placed when the install was marked Installed (M5): at the account, so no Remove back to a rack. */}
+              {a.status === "at-account" ? null : (
+                <button
+                  type="button"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-background hover:text-foreground"
+                  aria-label={`Remove ${a.model}`}
+                  disabled={unassign.isPending}
+                  onClick={() => unassign.mutate(a.id)}
+                >
+                  <X className="size-3.5" />
+                  Remove
+                </button>
+              )}
             </li>
           ))}
         </ul>
