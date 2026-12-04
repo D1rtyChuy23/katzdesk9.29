@@ -17,8 +17,9 @@ import { IN_STOCK, staleOnAccountRows, unitsOffOnReturn, type ReturningRecord, t
 /**
  * On the step's `tx`: each of these units comes off its account. Its record and links are kept as a hidden copy
  * (off_kind 'returned': not on the Retired list, no Put back), it's taken off open install lists, and it's deleted. A
- * lock doesn't stop it (Chuy, 12/4); the copy keeps the lock with the record. An Eversys module still on a unit refuses
- * it, as Retire does, before anything is written.
+ * locked unit comes off only when `allowLocked` (Chuy, 12/4: Return is an Admin's then; the Link Check tools are Admin
+ * only and allow it); the copy keeps the lock with the record. An Eversys module still on a unit refuses it, as Retire
+ * does, before anything is written.
  */
 export async function takeUnitsOff(
   tx: Sql,
@@ -30,7 +31,7 @@ export async function takeUnitsOff(
 ): Promise<UnitOff[]> {
   for (const u of units) {
     if (!opts.allowLocked) {
-      const [lock] = await tx.query<{ locked_by: string | null }>("select locked_by from account_equipment where id = $1 and locked_at is not null", [u.unitId]);
+      const [lock] = await tx.query<{ locked_by: string | null }>("select locked_by from account_equipment where id = $1 and locked_at is not null for update", [u.unitId]);
       if (lock)
         throw new Error(
           `${unitWord(u.serial)} on ${u.customer} is locked${lock.locked_by ? ` by ${lock.locked_by}` : ""}. Only an Admin can return it, because the return takes it off the account.`,
