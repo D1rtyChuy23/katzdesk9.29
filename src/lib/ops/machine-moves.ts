@@ -213,9 +213,10 @@ export type StaleRow = {
   customer: string;
   /** How many accounts its units are on (more than one: check by hand). */
   accounts: number;
-  /** The warehouse record: "ready", "deployed", and where. */
+  /** The warehouse record: "ready", "deployed", its place (a site id) and spot. */
   whStatus: string | null;
-  whPlace: string | null;
+  whSite: string | null;
+  whSpot: string | null;
   returnedAt: string | null;
   reason: StaleReason;
 };
@@ -236,13 +237,15 @@ export async function staleOnAccountRows(sql: Pick<Sql, "query">, opts: { left?:
     customer: string;
     accounts: number;
     wh_status: string | null;
-    wh_place: string | null;
+    wh_site: string | null;
+    wh_spot: string | null;
     returned_day: string | null;
     after: boolean | null;
   }>(
     `with rec as (
        select distinct on (a.machine_id) a.machine_id, a.id as asset_id, nullif(btrim(a.serial), '') as serial, a.model,
-              a.status as wh_status, nullif(concat_ws(' ', nullif(btrim(a.site), ''), nullif(concat_ws('-', nullif(btrim(a.pallet), ''), a.level::text, a.line_no::text), '')), '') as wh_place
+              a.status as wh_status, nullif(btrim(a.site), '') as wh_site,
+              nullif(concat_ws('-', nullif(btrim(a.pallet), ''), a.level::text, a.line_no::text), '') as wh_spot
          from assets a
         where a.machine_id is not null and ${IN_STOCK("a")}
           and exists (select 1 from account_equipment e where e.machine_id = a.machine_id)
@@ -256,7 +259,7 @@ export async function staleOnAccountRows(sql: Pick<Sql, "query">, opts: { left?:
               (select max(e.created_at) from account_equipment e where e.machine_id = rec.machine_id) as unit_at
          from rec
      )
-     select machine_id, asset_id, serial, model, customer, accounts, wh_status, wh_place,
+     select machine_id, asset_id, serial, model, customer, accounts, wh_status, wh_site, wh_spot,
             to_char(returned_at at time zone 'America/Chicago', 'YYYY-MM-DD') as returned_day,
             returned_at > unit_at as after
        from t
@@ -272,7 +275,8 @@ export async function staleOnAccountRows(sql: Pick<Sql, "query">, opts: { left?:
       customer: r.customer,
       accounts: Number(r.accounts),
       whStatus: r.wh_status,
-      whPlace: r.wh_place,
+      whSite: r.wh_site,
+      whSpot: r.wh_spot,
       returnedAt: r.returned_day,
       reason: r.returned_day == null ? "no Return on record" : r.after ? "returned after it was placed" : "its unit was added after it came back",
     }));

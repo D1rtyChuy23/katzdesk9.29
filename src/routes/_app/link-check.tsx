@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { getLinkCheck, placePulledForInstalled, type NameLinkReport, type NameSample } from "@/lib/ops/link-check";
 import { notLoadedText } from "@/lib/ops/load-problem";
 import { MACHINE_STATUS_LABEL } from "@/lib/ops/machine-status";
+import { SITE_LABEL } from "@/lib/ops/warehouse";
 import { takeStaleOff } from "@/lib/ops/machine-return";
 import { reviewMachine, type ReviewChoice } from "@/lib/ops/machine-review";
 import type { StaleRow } from "@/lib/ops/machine-moves";
@@ -506,7 +507,8 @@ function MachineReview({ rows, left }: { rows: StaleRow[]; left: (StaleRow & { b
                 <span className="block text-xs text-muted-foreground">
                   On {x.customer}
                   {x.accounts > 1 ? ` and ${x.accounts - 1} more ${x.accounts === 2 ? "account" : "accounts"}` : ""} · warehouse record {x.whStatus ?? "?"}
-                  {x.whPlace ? ` at ${x.whPlace}` : ""} · {x.reason}
+                  {x.whSite ? ` at ${SITE_LABEL[x.whSite] ?? x.whSite}` : ""}
+                  {x.whSpot ? ` ${x.whSpot}` : ""} · {x.reason}
                   {x.returnedAt ? ` (returned ${x.returnedAt})` : ""}
                 </span>
               </span>
