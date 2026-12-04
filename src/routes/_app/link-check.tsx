@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { getLinkCheck, placePulledForInstalled, type NameLinkReport, type NameSample } from "@/lib/ops/link-check";
 import { notLoadedText } from "@/lib/ops/load-problem";
 import { MACHINE_STATUS_LABEL } from "@/lib/ops/machine-status";
+import { takeStaleOff } from "@/lib/ops/machine-return";
 import { getReadById, listGapText, setReadById, sweepReadIds, type IdFix, type ListDiff, type ReadByIdArea } from "@/lib/ops/read-by-id";
 
 export const Route = createFileRoute("/_app/link-check")({ component: Page });
@@ -15,7 +16,7 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 
 /**
  * Link Check (Phase 0 of "One Record Per Machine Plan", 11/24): how records point at customers and machines today.
- * Read-only (but for Set ids, the area switches and Place them), admins only. Its counts decide what the next phases backfill and what needs a person first.
+ * Read-only (but for Set ids, the area switches, Place them and Take them off), admins only. Its counts decide what the next phases backfill and what needs a person first.
  */
 function Page() {
   const q = useQuery({ queryKey: ["link-check"], queryFn: () => getLinkCheck(), staleTime: 60_000 });
@@ -248,6 +249,38 @@ function Page() {
                   <PlacePulled count={r.machines.pulledInstalled.find((g) => g.reason === "can be placed")?.count ?? 0} />
                 </li>
               ) : null}
+              {r.machines.staleOnAccount ? (
+                <li data-testid="link-check-stale-on-account">
+                  {/* 12/4: on a rack and still listed on an account, by why. Only the first can be taken off here. */}
+                  On a rack and still listed on an account:{" "}
+                  {r.machines.staleOnAccount.length ? null : "✓ none"}
+                  {r.machines.staleOnAccount.length ? (
+                    <ul className="mt-1 ml-4 list-disc space-y-0.5">
+                      {r.machines.staleOnAccount.map((g) => (
+                        <li key={g.reason} data-testid={`stale-${g.reason.split(" ")[0]}`}>
+                          <span className="font-medium text-amber-700 dark:text-amber-400">
+                            {fmt(g.count)} {g.reason}
+                          </span>
+                          {g.reason === "returned after it was placed" ? "" : " (check which is right: the rack or the account)"}
+                          {": "}
+                          {g.samples.map((x, i) => (
+                            <span key={x.machineId}>
+                              {i ? ", " : ""}
+                              <Link to="/machines/$machineId" params={{ machineId: String(x.machineId) }} className="underline underline-offset-2">
+                                {x.serial ? `SN ${x.serial}` : `machine #${x.machineId}`}
+                              </Link>{" "}
+                              ({x.customer}
+                              {x.returnedAt ? `, returned ${x.returnedAt}` : ""})
+                            </span>
+                          ))}
+                          {g.count > g.samples.length ? ` …and ${fmt(g.count - g.samples.length)} more` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <TakeStaleOff count={r.machines.staleOnAccount.find((g) => g.reason === "returned after it was placed")?.count ?? 0} />
+                </li>
+              ) : null}
               {r.machines.mismatchesBothWays ? (
                 <li data-testid="link-check-mismatches-both-ways">
                   {/* Phase M4's check: Equipment Mismatches counted today's way and by machine. */}
@@ -420,6 +453,53 @@ function PlacePulled({ count }: { count: number }) {
               {place.isPending ? "Placing…" : `Place ${fmt(count)}`}
             </Button>
             <Button size="sm" variant="ghost" disabled={place.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "Take them off" (12/4): machines returned to the barn after they were placed, whose unit Return (before #244) left
+ * on the account, come off it, as Return does now. The others stay listed for a person.
+ */
+function TakeStaleOff({ count }: { count: number }) {
+  const qc = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const off = useMutation({
+    mutationFn: () => takeStaleOff(),
+    onSuccess: (r) => {
+      setConfirming(false);
+      const msg = `Took ${fmt(r.units)} ${r.units === 1 ? "unit" : "units"} off (${fmt(r.machines)} ${r.machines === 1 ? "machine" : "machines"})`;
+      if (r.failed.length) toast.error(`${msg} · ${r.failed.length} failed: ${r.failed.map((f) => `${f.serial ? `SN ${f.serial}` : `machine #${f.machineId}`} (${f.error})`).join(", ")}`);
+      else toast.success(msg);
+      void qc.invalidateQueries({ queryKey: ["link-check"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not take them off"),
+  });
+  if (!count) return null;
+  return (
+    <div className="mt-2" data-testid="take-stale-off">
+      {!confirming ? (
+        <Button size="sm" onClick={() => setConfirming(true)} data-testid="take-stale-off-start">
+          Take them off…
+        </Button>
+      ) : (
+        <div className="max-w-2xl rounded-md border border-primary/40 bg-muted/40 p-2.5 text-sm" data-testid="take-stale-off-confirm">
+          <p>
+            {fmt(count)} {count === 1 ? "machine was" : "machines were"} returned to the barn after {count === 1 ? "it was" : "they were"} placed, but{" "}
+            {count === 1 ? "its unit is" : "their units are"} still listed on the account. Each unit comes off its account, as Return to
+            barn does now: kept in the machine's history and under &ldquo;Machines that were here&rdquo;, not on the Retired list. The
+            others stay listed for a person to check.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button size="sm" disabled={off.isPending} onClick={() => off.mutate()} data-testid="take-stale-off-go">
+              {off.isPending ? "Taking them off…" : `Take ${fmt(count)} off`}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={off.isPending} onClick={() => setConfirming(false)}>
               Cancel
             </Button>
           </div>
