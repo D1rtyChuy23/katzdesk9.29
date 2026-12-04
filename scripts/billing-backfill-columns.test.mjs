@@ -210,3 +210,134 @@ test("the preview says what NetSuite changed on an invoice already here, field b
   assert.match(screen, /invoiceCountText\(writable\)/, "the Write button counts new and updated invoices");
   assert.match(screen, /r\.written\.invoicesUpdated/, "Past runs split new and updated");
 });
+
+// ── Fable review fixes (12/3) ──────────────────────────────────────────────────────────────────────────────────────
+
+const sheetOf = (matrix, name = "x.csv") => bf.readBackfillSheets([{ file: name, sheets: [{ name: "Sheet1", matrix }] }]);
+
+test("fix 1: a bare Amount that takes a stored total to $0.00 says to check the invoice in NetSuite before Write", async () => {
+  const sql = await fresh();
+  await mulliRico(sql);
+  const p = await api.previewBillingBackfillFor(sql, [file("ns.csv", [DEC3_HEAD, ["INV10198", "0.00", "SO8638", "WO-1131", MULLI, "2026-11-19", "Paid In Full"]])], "u-owner");
+  assert.ok(
+    p.plans[0].warnings.some((w) => /NetSuite's Amount takes INV10198's total from \$300\.00 to \$0\.00\. Check in NetSuite that the invoice itself is \$0, not just paid, before you Write\./.test(w)),
+    p.plans[0].warnings.join(" | "),
+  );
+});
+
+test("fix 1: when every Paid In Full row's bare Amount is $0.00, the sheet says the Amount may be what's left to pay", () => {
+  const paidZero = sheetOf([
+    ["invoice", "amount", "wo", "status"],
+    ["INV1", "0.00", "WO-0001", "Paid In Full"],
+    ["INV2", "0", "WO-0002", "Paid In Full"],
+    ["INV3", "0.00", "WO-0003", "Paid In Full"],
+    ["INV4", "120", "WO-0004", "Open"],
+  ]);
+  assert.ok(paidZero.sheets[0].warnings.some((w) => /Every Paid In Full row's Amount is \$0\.00/.test(w)), paidZero.sheets[0].warnings.join(" | "));
+  const paidReal = sheetOf([
+    ["invoice", "amount", "wo", "status"],
+    ["INV1", "0.00", "WO-0001", "Paid In Full"],
+    ["INV2", "300", "WO-0002", "Paid In Full"],
+    ["INV3", "75", "WO-0003", "Paid In Full"],
+  ]);
+  assert.deepEqual(paidReal.sheets[0].warnings, [], "one $0 invoice among real totals is just a $0 invoice");
+});
+
+test("fix 2: an invoice on several rows with different bare Amounts (a line-level export) gets no total, and the sheet says why", () => {
+  const read = sheetOf([
+    ["invoice", "amount", "wo", "status"],
+    ["INV10198", "150.00", "WO-1131", "Open"],
+    ["INV10198", "150.00", "WO-1131", "Open"],
+    ["INV10198", "300.00", "WO-1131", "Open"],
+    ["INV10200", "80", "WO-1140", "Open"],
+    ["INV10200", "80", "WO-1140", "Open"],
+  ]);
+  assert.deepEqual(
+    read.invoices.map((i) => [i.invoice, i.total]),
+    [
+      ["INV10198", null],
+      ["INV10198", null],
+      ["INV10198", null],
+      ["INV10200", 80],
+      ["INV10200", 80],
+    ],
+    "the same Amount twice is one invoice's total",
+  );
+  assert.ok(read.sheets[0].warnings.some((w) => /INV10198 is on 3 rows with different Amounts/.test(w)), read.sheets[0].warnings.join(" | "));
+});
+
+test("fix 3: a bare Status is the invoice's only when it is an invoice status, and only in a sheet of invoices", () => {
+  const billed = sheetOf([
+    ["WO", "Invoice #", "Status"],
+    ["WO-0901", "INV901", "Billed"],
+    ["WO-0902", "INV902", "Pending Approval"],
+    ["WO-0903", "INV903", "Paid"],
+  ]);
+  assert.deepEqual(
+    billed.invoices.map((i) => [i.invoice, i.status]),
+    [
+      ["INV901", ""],
+      ["INV902", "Pending Approval"],
+      ["INV903", "Paid"],
+    ],
+  );
+  assert.ok(billed.sheets[0].warnings.some((w) => /Status "Billed" isn't an invoice status, so it isn't read/.test(w)), billed.sheets[0].warnings.join(" | "));
+  // A Sales Order export: its Status is the SO's, and its Amount isn't an invoice's total.
+  const so = sheetOf([
+    ["sales_order", "wo", "customer", "status", "amount"],
+    ["SO9999", "WO-0904", "Zz Bean Cafe", "Closed", "300"],
+  ]);
+  assert.deepEqual([so.invoices[0].so, so.invoices[0].invoice, so.invoices[0].soStatus, so.invoices[0].status, so.invoices[0].total], ["SO9999", "", "Closed", "", null]);
+  assert.ok(so.sheets[0].used.includes("status → SO status"), so.sheets[0].used.join(" | "));
+  assert.ok(!so.sheets[0].used.some((u) => /Invoice total/.test(u)));
+});
+
+test("fix 4: with no remaining in the file, a status or total NetSuite changed leaves what's left unknown, not stale", async () => {
+  const sql = await fresh();
+  const id = await mulliRico(sql);
+  const p = await api.previewBillingBackfillFor(
+    sql,
+    [
+      file("ns.csv", [
+        DEC3_HEAD,
+        ["INV10198", "0.00", "SO8638", "WO-1131", MULLI, "2026-11-19", "Voided"],
+        ["INV10002", "120.00", "SO8638", "WO-1131", MULLI, "2026-11-14", "Paid In Full"],
+      ]),
+    ],
+    "u-owner",
+  );
+  const inv = Object.fromEntries(p.plans[0].invoices.map((i) => [i.invoice, i]));
+  assert.deepEqual([inv.INV10198.change, inv.INV10198.status, inv.INV10198.total, inv.INV10198.remaining], ["updated", "Voided", 0, null], "Voided: what's left isn't $300 any more");
+  assert.equal(inv.INV10002.change, "same", "nothing NetSuite changed: what's stored stands");
+  // Open, total changed, no remaining column: unknown.
+  await sql.query("update ticket_invoices set status = 'Open', total = 300, amount_remaining = 300 where job_id = $1 and ns_invoice = 'INV10198'", [id]);
+  const q = await api.previewBillingBackfillFor(sql, [file("ns.csv", [DEC3_HEAD, ["INV10198", "250.00", "SO8638", "WO-1131", MULLI, "2026-11-19", "Open"]])], "u-owner");
+  assert.deepEqual([q.plans[0].invoices[0].total, q.plans[0].invoices[0].remaining], [250, null]);
+});
+
+test("fix 5: a file with no SO column keeps the invoice's Sales Order", async () => {
+  const sql = await fresh();
+  await mulliRico(sql);
+  const p = await api.previewBillingBackfillFor(sql, [file("ns.csv", [["invoice", "wo", "status"], ["INV10198", "WO-1131", "Paid In Full"]])], "u-owner");
+  const [inv] = p.plans[0].invoices.filter((i) => i.invoice === "INV10198");
+  assert.deepEqual([inv.so, inv.source], ["SO8638", "so"]);
+});
+
+test("the invoice badge counts what Write writes by default: a WO held for another account isn't in it", async () => {
+  const sql = await fresh();
+  await ticket(sql, { wo: "WO-1182", customer: TOSTADA, received: "2026-11-24", completed: "2026-11-26" });
+  await ticket(sql, { wo: "WO-1183", customer: "Zz Other Cafe", received: "2026-11-24", completed: "2026-11-26" });
+  const p = await api.previewBillingBackfillFor(
+    sql,
+    [
+      file("ns.csv", [
+        DEC3_HEAD,
+        ["INV10838", "229.00", "SO9186", "WO-1182", TOSTADA, "2026-11-30", "Open"],
+        ["INV10839", "99.00", "SO9187", "WO-1183", "Zz Somebody Else LLC", "2026-11-30", "Open"],
+      ]),
+    ],
+    "u-owner",
+  );
+  assert.equal(p.counts.held, 1, "WO-1183 is billed to another account in NetSuite");
+  assert.equal(p.counts.invoicesNew, 1);
+});

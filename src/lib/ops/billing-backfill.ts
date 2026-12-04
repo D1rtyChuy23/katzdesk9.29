@@ -36,7 +36,9 @@ import {
   locationWarning,
   noInvoiceYet,
   possibleDoubleBill,
- ROUNDING } from "./billing-rules.ts";
+ ROUNDING,
+  invoiceStatusKey,
+} from "./billing-rules.ts";
 import { isWalkIn, normalizeCustomerKey } from "./customer-key.ts";
 import { leafOf } from "./clean-names.ts";
 import { parseCompletedDate, woCanonical, woMatchKey } from "./corrigo.ts";
@@ -124,8 +126,48 @@ const FIELD_LABEL: Record<Field, string> = {
 const LINE_FIELDS = new Set<Field>(["sourceInvoice", "sourceSo", "location", "item", "itemType", "description", "qty", "rate", "amount", "discountItem", "discountAmount", "recordTotal"]);
 const INVOICE_FIELDS = new Set<Field>(["so", "soStatus", "invoice", "invoiceDate", "invoiceStatus", "invoiceTotal", "remaining", "chargesSource", "corrigoNet"]);
 
-/** NetSuite says Paid In Full: nothing is left to pay, whatever the file leaves out. */
-const isPaidInFull = (status: string) => /^paid in full$/i.test(status.trim());
+/** A status NetSuite gives an invoice: Open, Paid In Full (or Paid), Voided, Pending Approval, Rejected (12/3). */
+const isInvoiceStatus = (raw: string) => invoiceStatusKey(raw) !== "other" || /^(pending approval|rejected)$/i.test(raw.trim());
+
+/**
+ * What a sheet's invoices need looked at before Write (Fable review, 12/3). Clears the total of an invoice a bare-Amount
+ * sheet has on several rows with different Amounts (a line-level export, not the main line).
+ */
+function sheetWarnings(rows: BackfillInvoiceRow[], notStatuses: Set<string>, bareAmount: boolean): string[] {
+  const out: string[] = [];
+  if (notStatuses.size) {
+    const list = [...notStatuses].slice(0, 5).map((s) => `"${s}"`).join(", ");
+    out.push(notStatuses.size === 1 ? `Status ${list} isn't an invoice status, so it isn't read.` : `Status ${list} aren't invoice statuses, so they aren't read.`);
+  }
+  if (!bareAmount) return out;
+  const amounts = new Map<string, { rows: number; seen: Set<number> }>();
+  for (const r of rows) {
+    if (!r.invoice || r.total == null) continue;
+    const a = amounts.get(r.invoice) ?? { rows: 0, seen: new Set<number>() };
+    a.rows += 1;
+    a.seen.add(r.total);
+    amounts.set(r.invoice, a);
+  }
+  const split = [...amounts].filter(([, a]) => a.seen.size > 1);
+  if (split.length) {
+    const names = new Set(split.map(([inv]) => inv));
+    for (const r of rows) if (names.has(r.invoice)) r.total = null;
+    out.push(
+      split.length === 1
+        ? `${split[0][0]} is on ${split[0][1].rows} rows with different Amounts: this looks like a line-level export, so its total isn't read.`
+        : `${split.length} invoices are on several rows with different Amounts (${split
+            .slice(0, 5)
+            .map(([inv]) => inv)
+            .join(", ")}${split.length > 5 ? ", …" : ""}): this looks like a line-level export, so their totals aren't read.`,
+    );
+  }
+  const paid = new Map<string, number>();
+  for (const r of rows) if (r.invoice && r.total != null && invoiceStatusKey(r.status) === "paid") paid.set(r.invoice, r.total);
+  if (paid.size >= 3 && [...paid.values()].every((t) => t === 0)) {
+    out.push("Every Paid In Full row's Amount is $0.00, so this Amount may be what's left to pay rather than the invoice's total. Check a paid invoice in NetSuite before you Write.");
+  }
+  return out;
+}
 
 /** "Record total (after discount)" → "record total after discount"; "Invoice #" → "invoice". */
 export function headerKey(raw: unknown): string {
@@ -174,6 +216,10 @@ export type BackfillInvoiceRow = {
   corrigoNet: number | null;
   /** The account NetSuite billed, when the file has the column (11/15). */
   nsCustomer: string;
+  /** The total came from a bare Amount column (NetSuite's main-line amount), not an Invoice total one (12/3). */
+  totalFromAmount?: boolean;
+  /** The file has no remaining column: what's left is known only when NetSuite says Paid In Full (12/3). */
+  noRemainingColumn?: boolean;
 };
 
 /**
@@ -188,14 +234,18 @@ export type BackfillSheet = {
   used: string[];
   unused: string[];
   missing: string[];
+  /** What in the sheet needs a look before Write: statuses that aren't an invoice's, a line-level export, an Amount
+   * that may be what's left to pay (Fable review, 12/3). */
+  warnings: string[];
 };
 
 /** One line on how a sheet was read: the columns used, the ones not, and what's missing. */
-export function sheetColumnsNote(s: Pick<BackfillSheet, "used" | "unused" | "missing">): string {
+export function sheetColumnsNote(s: Pick<BackfillSheet, "used" | "unused" | "missing" | "warnings">): string {
   return [
     s.used.length ? `Read: ${s.used.join(", ")}.` : "",
     s.unused.length ? `Not used: ${s.unused.join(", ")}.` : "",
     s.missing.includes("Invoice status") ? "No Invoice status column: its new invoices are left out, and the ones already here keep their own status." : "",
+    ...s.warnings,
   ]
     .filter(Boolean)
     .join(" ");
@@ -240,13 +290,22 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
         const field = BY_HEADER.get(headerKey(c));
         if (field && !cols.has(field)) cols.set(field, i);
       });
-      // NetSuite's own export names (12/3), only where no explicit column says it.
+      // NetSuite's own export names (12/3), only where no explicit column says it. A bare Status is the invoice's in a
+      // sheet of invoices (and only a status NetSuite gives an invoice), the Sales Order's in a sheet of Sales Orders.
+      // A bare Amount is an invoice's total (the main line's amount) in a sheet of invoices with no Item column.
       const keys = head.map(headerKey);
-      const fallback = (field: Field, key: string) => {
-        if (!cols.has(field) && keys.includes(key)) cols.set(field, keys.indexOf(key));
-      };
-      fallback("invoiceStatus", "status");
-      if (!cols.has("item")) fallback("invoiceTotal", "amount");
+      let bareStatus = false;
+      if (!cols.has("invoiceStatus") && keys.includes("status")) {
+        if (cols.has("invoice")) {
+          cols.set("invoiceStatus", keys.indexOf("status"));
+          bareStatus = true;
+        } else if (cols.has("so") && !cols.has("soStatus")) cols.set("soStatus", keys.indexOf("status"));
+      }
+      const bareAmount = !cols.has("invoiceTotal") && !cols.has("item") && cols.has("invoice") && keys.includes("amount");
+      if (bareAmount) cols.set("invoiceTotal", keys.indexOf("amount"));
+      const noRemainingColumn = !cols.has("remaining");
+      const notStatuses = new Set<string>();
+      const firstInvoice = out.invoices.length;
       const hasLines = cols.has("item") && (cols.has("amount") || cols.has("rate"));
       const hasInvoices = cols.has("invoice") || cols.has("so");
       if (!hasLines && !hasInvoices) {
@@ -304,16 +363,22 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
           const so = cellText(get("so")).toUpperCase().replace(/\s+/g, "");
           if (invoice || so) {
             const source = cellText(get("chargesSource")).toLowerCase();
-            const status = cellText(get("invoiceStatus"));
+            const rawStatus = cellText(get("invoiceStatus"));
+            const notAStatus = bareStatus && !!rawStatus && !isInvoiceStatus(rawStatus) && !/no\s*invoice/i.test(rawStatus);
+            if (notAStatus) notStatuses.add(rawStatus);
+            const status = notAStatus ? "" : rawStatus;
             out.invoices.push({
               ...base,
               so,
               soStatus: cellText(get("soStatus")),
-              invoice: noInvoiceYet(invoice, cellText(get("invoiceStatus"))) ? "" : invoice.toUpperCase().replace(/\s+/g, ""),
+              invoice: noInvoiceYet(invoice, rawStatus) ? "" : invoice.toUpperCase().replace(/\s+/g, ""),
               date: parseCompletedDate(cellText(get("invoiceDate"))),
               status,
               total: moneyCell(get("invoiceTotal")),
-              remaining: moneyCell(get("remaining")) ?? (isPaidInFull(status) ? 0 : null),
+              // NetSuite says paid: nothing is left, whatever the file leaves out.
+              remaining: moneyCell(get("remaining")) ?? (invoiceStatusKey(status) === "paid" ? 0 : null),
+              totalFromAmount: bareAmount,
+              noRemainingColumn,
               chargesSource: source === "yes" || source === "y" || source === "true" || source === "1",
               corrigoNet: moneyCell(get("corrigoNet")),
               nsCustomer: cellText(get("nsCustomer")),
@@ -321,7 +386,16 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
           }
         }
       }
-      out.sheets.push({ file: f.file, sheet: sheet.name, kind: hasLines && hasInvoices ? "both" : hasLines ? "charges" : "invoices", rows, used, unused, missing });
+      out.sheets.push({
+        file: f.file,
+        sheet: sheet.name,
+        kind: hasLines && hasInvoices ? "both" : hasLines ? "charges" : "invoices",
+        rows,
+        used,
+        unused,
+        missing,
+        warnings: sheetWarnings(out.invoices.slice(firstInvoice), notStatuses, bareAmount),
+      });
     }
   }
   return out;
@@ -1268,21 +1342,29 @@ function planOne(key: string, lineRowsIn: BackfillLine[], invoiceRows: BackfillI
       continue;
     }
     const status = r.status || before!.status;
+    // With no remaining in the file, a status or total NetSuite changed leaves what's left unknown, not stale (12/3).
+    const moved = !!before && ((!!r.status && r.status !== before.status) || (r.total != null && r.total !== before.total));
+    // An invoice's Sales Order doesn't change in NetSuite: a file with no SO for it keeps the one here (12/3).
+    const so = r.so || before?.so || null;
     const plan: BackfillInvoicePlan = {
       invoice: r.invoice,
-      so: r.so || null,
+      so,
       date: r.date ?? before?.date ?? null,
       status,
       total: r.total ?? before?.total ?? null,
-      remaining: r.remaining ?? before?.remaining ?? null,
+      remaining: r.remaining ?? (r.noRemainingColumn && moved ? null : (before?.remaining ?? null)),
       location: location(r.invoice) ?? before?.location ?? null,
-      source: r.so ? "so" : "standalone",
+      source: so ? "so" : "standalone",
       change: "new",
       before: before ? { status: before.status, total: before.total, remaining: before.remaining } : null,
       note: null,
     };
     if (before) plan.change = SAME_INVOICE(before, plan) ? "same" : "updated";
     invoices.push(plan);
+    // A bare Amount may be what's left to pay rather than the total: a total going to $0 is checked first (12/3).
+    if (r.totalFromAmount && before?.total != null && before.total !== 0 && plan.total === 0) {
+      warnings.push(`NetSuite's Amount takes ${r.invoice}'s total from ${money(before.total)} to $0.00. Check in NetSuite that the invoice itself is $0, not just paid, before you Write.`);
+    }
     // The same NetSuite invoice on another record already: written here too (or kept), and said, since one of the two is
     // likely wrong (or NetSuite billed both WOs on one invoice).
     {
@@ -1432,9 +1514,10 @@ export function backfillCounts(plans: BackfillPlan[]) {
     doubleBill: plans.filter((p) => p.amounts.doubleBill).length,
     nsMismatch: plans.filter((p) => p.amounts.nsMismatch && !p.amounts.doubleBill).length,
     corrigoMismatch: plans.filter((p) => p.amounts.corrigoMismatch).length,
-    /** Invoices the writes add, and ones already here they update (Grok, 12/3). */
-    invoicesNew: writes.reduce((a, p) => a + p.invoices.filter((i) => i.change === "new").length, 0),
-    invoicesUpdated: writes.reduce((a, p) => a + p.invoices.filter((i) => i.change === "updated").length, 0),
+    /** Invoices the writes add, and ones already here they update (Grok, 12/3): as Write has them ticked at first,
+     * so a WO held for another account isn't in them. */
+    invoicesNew: writes.filter((p) => !p.hold).reduce((a, p) => a + p.invoices.filter((i) => i.change === "new").length, 0),
+    invoicesUpdated: writes.filter((p) => !p.hold).reduce((a, p) => a + p.invoices.filter((i) => i.change === "updated").length, 0),
     warnings: plans.filter((p) => p.warnings.length).length,
     /** Would write, but NetSuite bills another account: unticked until approved (11/15). */
     held: writes.filter((p) => p.hold).length,

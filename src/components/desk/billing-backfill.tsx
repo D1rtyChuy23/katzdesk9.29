@@ -190,7 +190,7 @@ export function BillingBackfillButton() {
             // How each file was read (12/3): the columns used, the ones not, and a missing Invoice status said once.
             <ul className="mt-1 space-y-0.5 text-[11px] text-muted-foreground" data-testid="backfill-columns">
               {preview.sheets.map((s) => (
-                <li key={`${s.file}/${s.sheet}`} className={cn("break-words", s.missing.length ? "text-destructive" : "")}>
+                <li key={`${s.file}/${s.sheet}`} className={cn("break-words", s.missing.length || s.warnings.length ? "text-destructive" : "")}>
                   <span className="font-medium">{s.file}:</span> {sheetColumnsNote(s)}
                 </li>
               ))}
