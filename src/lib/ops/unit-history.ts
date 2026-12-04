@@ -15,7 +15,7 @@ import { getSql, type Sql } from "@/lib/db";
 import { deskMiddleware } from "@/lib/ops/access";
 import { checked } from "@/lib/ops/checked-input";
 
-export type HistoryAction = "create" | "update" | "move" | "retire" | "put_back" | "remove" | "add_to_install" | "remove_from_install" | "merge" | "rename" | "assign";
+export type HistoryAction = "create" | "update" | "move" | "retire" | "put_back" | "remove" | "add_to_install" | "remove_from_install" | "merge" | "rename" | "assign" | "return";
 
 export type HistoryEntry = {
   id: number;
@@ -74,7 +74,8 @@ const map = (r: Row): HistoryEntry => ({
   oldValue: r.old_value,
   newValue: r.new_value,
   actor: r.actor,
-  note: r.note,
+  // 0130's delete note says a kept copy can be put back; a unit Return took off (M5 part 2) can't be.
+  note: r.action === "return" ? null : r.note,
 });
 
 /** A unit's history, newest first. */
@@ -124,6 +125,7 @@ const ACTION_LABEL: Record<string, string> = {
   merge: "Merged",
   rename: "Account renamed",
   assign: "Placed from the warehouse",
+  return: "Returned to the warehouse",
 };
 export const historyFieldLabel = (f: string | null) => (f ? (FIELD_LABEL[f] ?? f) : "");
 export const historyActionLabel = (a: string) => ACTION_LABEL[a] ?? a;

@@ -6,7 +6,8 @@ import { nextCallId } from "@/lib/ops/call-id";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { getSql, oneStep, type Sql } from "@/lib/db";
-import { installedStep } from "./machine-moves";
+import { installedStep, returnTakesUnits, unitsOffOnReturn, type UnitOff } from "./machine-moves";
+import { takeMachineOffAccounts } from "./machine-return";
 import { isWalkIn } from "@/lib/ops/customer-key";
 import { accountRecordRows, customerRecordsSql } from "@/lib/ops/account-reads";
 import { readsById } from "@/lib/ops/read-by-id";
@@ -2892,12 +2893,23 @@ export async function returnAssetToWarehouseFor(sql: any, data: { id: number; si
 		throw new Error(sectionFullMessage(data.site, pallet, data.level));
 	}
 	const unit = { model: String(prev.model ?? ""), serial: prev.serial ?? null };
-	if (prev.install_id) {
-		const dealId = await stampWarehouseSerial(sql, "installs", prev.install_id, unit, "clear", false);
-		if (dealId) await stampWarehouseSerial(sql, "deals", Number(dealId), unit, "clear", false);
-	}
-	if (prev.job_id) await stampWarehouseSerial(sql, "service_jobs", prev.job_id, unit, "clear", false);
-	await sql`
+	const { flagRackArrival } = await import("@/lib/ops/rack-stock");
+	const who = await deskUsername(sql, context.userId);
+	// One step (M5 part 2, Chuy 12/4): the record back on its rack, and a record at the account takes its machine's
+	// account unit off the account with it (kept as a hidden copy), or none of it.
+	await oneStep(
+		sql,
+		async (tx: any) => {
+			// Read again, locked: an Assign or an Installed step that landed since the read above decides what comes off.
+			const cur = (await tx.query("select status, sold_to, machine_id from assets where id = $1 for update", [data.id]))[0];
+			if (!cur) throw new Error("Asset not found");
+			if (returnTakesUnits(cur)) await takeMachineOffAccounts(tx, cur, { userId: context.userId, name: who });
+			if (prev.install_id) {
+				const dealId = await stampWarehouseSerial(tx, "installs", prev.install_id, unit, "clear", false);
+				if (dealId) await stampWarehouseSerial(tx, "deals", Number(dealId), unit, "clear", false);
+			}
+			if (prev.job_id) await stampWarehouseSerial(tx, "service_jobs", prev.job_id, unit, "clear", false);
+			await tx`
       update assets set
         status = 'ready',
         site = ${data.site},
@@ -2913,8 +2925,11 @@ export async function returnAssetToWarehouseFor(sql: any, data: { id: number; si
         locked_by = null,
         updated_at = now()
       where id = ${data.id}`;
-	await logActivity(sql, context.userId, "asset", data.id, "returned", `${data.pallet}-L${data.level}`);
-	const { flagRackArrival } = await import("@/lib/ops/rack-stock");
+			await logActivity(tx, context.userId, "asset", data.id, "returned", `${data.pallet}-L${data.level}`);
+		},
+		{ actor: who, action: "return" },
+	);
+	// After the step, as before: its notice can set up its own table, which shouldn't hold the step's locks.
 	await flagRackArrival(sql, context.userId, data.id, {
 		site: prev.site,
 		pallet: prev.pallet,
@@ -2924,6 +2939,15 @@ export async function returnAssetToWarehouseFor(sql: any, data: { id: number; si
 	});
 	return mapAsset((await sql`select * from assets where id = ${data.id}`)[0]);
 }
+/** The account units Return to barn would take off with this record (M5 part 2), for the Return form's warning. */
+export const getUnitsOffOnReturn = createServerFn({ method: "GET" })
+	.middleware([deskMiddleware])
+	.validator((d: { id: number }) => z.object({ id: z.number().int().positive() }).parse(d))
+	.handler(async ({ data }): Promise<UnitOff[]> => {
+		const sql = await ready();
+		const rec = (await sql.query("select status, sold_to, machine_id from assets where id = $1", [data.id]))[0];
+		return rec ? unitsOffOnReturn(sql, rec) : [];
+	});
 export const returnAssetToWarehouse = createServerFn({ method: "POST" }).middleware([deskMiddleware]).validator(input.returnAssetInput).handler(async ({ data, context }: any): Promise<Asset> => returnAssetToWarehouseFor(await ready(), data, context));
 export async function markAssetSoldFor(sql: any, data: { id: number; soldTo: string }, context: { userId: string }) {
 	const cur = (await sql`select * from assets where id = ${data.id}`)[0];

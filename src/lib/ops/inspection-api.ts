@@ -1030,6 +1030,9 @@ async function retiredFromInstall(sql: Sql, installId: number, customer: string)
         and not exists (select 1 from account_equipment a where a.id = r.unit_id)
         and exists (select 1 from jsonb_array_elements(coalesce(r.links->'inspection_units', '[]'::jsonb)) u
                      where (u->>'install_id')::int = $2)
+        -- Returned to the warehouse (M5 part 2) and pulled for this install again: it's coming back, not retired.
+        and not (r.off_kind = 'returned'
+                 and exists (select 1 from assets x where x.machine_id = r.machine_id and x.install_id = $2 and x.status = 'assigned'))
       order by r.id`,
     [customer, installId],
   );

@@ -127,7 +127,8 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
   // writes a line per field; they read as one.
   type H = { unit_id: number; at: string; action: string; field: string | null; old_value: string | null; new_value: string | null; actor: string; customer: string | null; install_id: number | null; note: string | null };
   const history = await sql.query<H>(
-    `select h.unit_id, ${AT("h.at")} as at, h.action, h.field, h.old_value, h.new_value, h.actor, h.customer, h.install_id, h.note
+    `select h.unit_id, ${AT("h.at")} as at, h.action, h.field, h.old_value, h.new_value, h.actor, h.customer, h.install_id,
+            case when h.action = 'return' then null else h.note end as note
        from equipment_history h where h.unit_id = any($1::int[]) order by h.at desc, h.id desc limit ${HISTORY_LIMIT}`,
     [unitIds],
   );
@@ -145,7 +146,7 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
           .filter((x) => x.new_value && x.field !== "customer" && x.field !== "equipment_name")
           .map((x) => `${historyFieldLabel(x.field)} ${x.new_value}`)
           .reverse();
-        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : h.action === "rename" ? "Account renamed to" : h.action === "assign" ? "Placed from the warehouse on" : `${historyActionLabel(h.action)} on`;
+        const verb = h.action === "create" ? "Added to" : h.action === "put_back" ? "Put back on" : h.action === "move" ? "Moved to" : h.action === "rename" ? "Account renamed to" : h.action === "assign" ? "Placed from the warehouse on" : h.action === "return" ? "Returned to the warehouse from" : `${historyActionLabel(h.action)} on`;
         add({ at: h.at, kind: "history", text: `${verb} ${h.customer ?? "an account"}${fields.length ? `: ${fields.join(" · ")}` : ""}`, who: h.actor, link: null });
         continue;
       }

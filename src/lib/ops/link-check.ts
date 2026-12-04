@@ -224,6 +224,8 @@ export type MachineReport = {
   machineStatus?: {
     byStatus: { status: string; n: number }[];
     alsoInWarehouse: number;
+    /** M5 part 2: units Return to barn took off an account, kept as hidden copies (not on any Retired list). */
+    returnedCopies?: number;
     different: number;
     differentSamples: number[];
     events: number;
@@ -348,7 +350,10 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
          from account_equipment`,
     )
   )[0]!;
-  const retiredUnits = has("account_equipment_retired", "id") ? await count(sql, "select count(*)::int as n from account_equipment_retired") : 0;
+  // Retired only: a unit Return to barn took off (M5 part 2) is counted on its own below.
+  const retiredUnits = has("account_equipment_retired", "id")
+    ? await count(sql, `select count(*)::int as n from account_equipment_retired${has("account_equipment_retired", "off_kind") ? " where off_kind is distinct from 'returned'" : ""}`)
+    : 0;
   const wh = (
     await sql.query<Record<string, number>>(
       `select count(*)::int as total,
@@ -441,6 +446,9 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
         )[0]!
       : null;
   const pulledInstalled = machineTable ? await pulledForInstalled(sql) : null;
+  const returnedCopies = has("account_equipment_retired", "off_kind")
+    ? await count(sql, "select count(*)::int as n from account_equipment_retired where off_kind = 'returned'")
+    : null;
   const mismatchesBothWays = statusRow && has("account_equipment", "machine_id") ? compareMismatches(...(await Promise.all([findUnitMismatches(sql), findUnitMismatches(sql, { byMachine: true })]))) : null;
   const links = {
     rebuildMachinesNoAsset: has("rebuild_machines", "asset_id") ? await count(sql, "select count(*)::int as n from rebuild_machines where asset_id is null") : 0,
@@ -550,6 +558,7 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
             machineStatus: {
               byStatus: (statusRow.by_status ?? []).map((b) => ({ status: b.status, n: Number(b.n) })),
               alsoInWarehouse: n(statusRow.also),
+              ...(returnedCopies != null ? { returnedCopies } : {}),
               different: n(statusRow.different),
               differentSamples: (statusRow.samples ?? []).map(Number),
               events: n(statusRow.events),
