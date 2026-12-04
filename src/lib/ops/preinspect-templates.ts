@@ -63,6 +63,8 @@ export type TemplateApplyPlan = {
   unmatchedTemplate: { name: string }[];
   fills: number;
   passes: number;
+  fails: number;
+  nas: number;
   photos: number;
   existing: number;
   /** What Apply does, in plain words, for the confirm. */
@@ -82,6 +84,8 @@ async function installRow(sql: Sql, installId: number): Promise<{ id: number; cu
 
 type UnitRow = {
   equipment_id: number;
+  /** A serial and an install date on the account: the desk reads it as Existing when no one chose. */
+  installed: boolean;
   catalog_model: string;
   equipment_name: string;
   visit_kind: string | null;
@@ -90,11 +94,12 @@ type UnitRow = {
 };
 
 /** The install's machines in the order the pre-inspection lists them, with each check's status, notes and photos. */
-async function installMachines(sql: Sql, installId: number) {
+async function machinesOf(sql: Sql, installId: number) {
   await syncInstallUnits(sql, installId);
   const [units, items, photos] = await Promise.all([
     sql.query<UnitRow>(
-      `select u.equipment_id, a.catalog_model, a.equipment_name, u.visit_kind, u.core_needed, u.note
+      `select u.equipment_id, a.catalog_model, a.equipment_name, u.visit_kind, u.core_needed, u.note,
+              (a.install_date is not null and coalesce(a.serial_key, '') <> '') as installed
          from install_inspection_units u join account_equipment a on a.id = u.equipment_id
         where u.install_id = $1 order by a.id`,
       [installId],
@@ -129,7 +134,7 @@ export async function saveTemplateFromInstall(sql: Sql, data: { installId: numbe
   if (!name) throw new Error("Name the template.");
   if (name.length > NAME_MAX) throw new Error(`Keep the name to ${NAME_MAX} characters.`);
   await installRow(sql, data.installId);
-  const units = await installMachines(sql, data.installId);
+  const units = await machinesOf(sql, data.installId);
   if (!units.length) throw new Error("This install has no machines to save.");
   const [taken] = await sql.query<{ name: string }>("select name from preinspect_templates where lower(btrim(name)) = lower($1)", [name]);
   if (taken) throw new Error(`A template named "${taken.name}" already exists. Pick another name, or delete that one first.`);
@@ -160,15 +165,16 @@ export async function saveTemplateFromInstall(sql: Sql, data: { installId: numbe
           `insert into preinspect_template_items (unit_id, category, status, notes)
            select $1, category, status, nullif(btrim(coalesce(notes, '')), '')
              from install_inspection_items
-            where install_id = $2 and equipment_id = $3 and (status <> 'Not inspected' or coalesce(btrim(notes), '') <> '')`,
-          [unit.id, data.installId, u.equipment_id],
+            where install_id = $2 and equipment_id = $3 and (status <> 'Not inspected' or coalesce(btrim(notes), '') <> '')
+              and (category <> 'core' or $4::text = 'yes')`,
+          [unit.id, data.installId, u.equipment_id, u.core_needed ?? ""],
         );
         await tx.query(
           `insert into preinspect_template_photos (unit_id, category, caption, mime, data_url, sort)
            select $1, category, caption, mime, data_url, row_number() over (partition by category order by uploaded_at, id)
              from install_inspection_photos
-            where install_id = $2 and equipment_id = $3`,
-          [unit.id, data.installId, u.equipment_id],
+            where install_id = $2 and equipment_id = $3 and (category <> 'core' or $4::text = 'yes')`,
+          [unit.id, data.installId, u.equipment_id, u.core_needed ?? ""],
         );
       }
       return { id: t.id, name };
@@ -252,27 +258,32 @@ export async function listPreinspectTemplates(sql: Sql, viewer: TemplateViewer):
 }
 
 /** The confirm's words: what Apply sets, said plainly (Pass, the site Passed, Existing passes a machine). */
-export function applyConfirmText(p: Pick<TemplateApplyPlan, "fills" | "passes" | "photos" | "existing" | "machines">): string {
+export function applyConfirmText(p: Pick<TemplateApplyPlan, "fills" | "passes" | "fails" | "nas" | "photos" | "existing" | "machines">): string {
   if (!p.machines.length) return "No machine here matches this template by model, so nothing would change.";
   if (!p.fills && !p.machines.some((m) => Object.keys(m.set).length)) {
     return "Nothing to fill: each matching machine's checks already have something on them, so nothing would change.";
   }
   const parts = [
     `Fills ${plural(p.fills, "empty check")} on ${plural(p.machines.length, "machine")} and copies ${plural(p.photos, "photo")}.`,
-    p.passes ? `It sets checks to Pass (${p.passes}) and may mark the site Passed.` : "It sets no check to Pass, but may still change the site's result.",
+    p.passes
+      ? `It sets checks to Pass (${p.passes}) and may mark the site Passed.`
+      : p.nas
+        ? "It sets no check to Pass, but its N/A checks may still mark the site Passed."
+        : "It sets no check to Pass.",
+    p.fails ? `It sets ${plural(p.fails, "check")} to Fail, which marks the site Failed.` : "",
     p.existing
       ? `It sets ${plural(p.existing, "machine")} to Existing: a machine set to Existing is passed automatically.`
       : "A machine set to Existing is passed automatically; this template sets none.",
     "Checks that already have a photo, a status or notes are left alone.",
   ];
-  return parts.join(" ");
+  return parts.filter(Boolean).join(" ");
 }
 
 /** What Apply would fill on this install, for the confirm. Nothing is saved. */
 export async function planTemplateApply(sql: Sql, data: { templateId: number; installId: number }): Promise<TemplateApplyPlan> {
   const tpl = await loadTemplate(sql, data.templateId);
   const install = await installRow(sql, data.installId);
-  const targets = await installMachines(sql, data.installId);
+  const targets = await machinesOf(sql, data.installId);
   const paired = pairTemplateMachines(
     tpl.units.map((u) => ({ catalogModel: u.model, equipmentName: u.name })),
     targets.map((t) => ({ catalogModel: t.catalog_model, equipmentName: t.equipment_name })),
@@ -282,7 +293,7 @@ export async function planTemplateApply(sql: Sql, data: { templateId: number; in
     const t = targets[target];
     const fill = templateFillFor(
       { visitKind: tu.visit_kind, coreNeeded: tu.core_needed, note: tu.note, checks: tu.checks },
-      { visitKind: t.visit_kind, coreNeeded: t.core_needed, note: t.note, uses: unitChecks(t), checks: t.checks },
+      { visitKind: t.visit_kind, alreadyInstalled: t.installed === true || String(t.installed) === "true", coreNeeded: t.core_needed, note: t.note, uses: unitChecks(t), checks: t.checks },
     );
     return {
       templateUnitId: tu.id,
@@ -297,6 +308,8 @@ export async function planTemplateApply(sql: Sql, data: { templateId: number; in
   const totals = {
     fills: machines.reduce((n, m) => n + m.fills.length, 0),
     passes: machines.reduce((n, m) => n + m.fills.filter((f) => f.status === "Pass").length, 0),
+    fails: machines.reduce((n, m) => n + m.fills.filter((f) => f.status === "Fail").length, 0),
+    nas: machines.reduce((n, m) => n + m.fills.filter((f) => f.status === "N/A").length, 0),
     photos: machines.reduce((n, m) => n + m.fills.reduce((k, f) => k + Math.min(f.photoCount, 12), 0), 0),
     existing: machines.filter((m) => m.set.visitKind === "existing").length,
   };
@@ -329,56 +342,81 @@ export async function applyTemplateToInstall(
   await oneStep(
     sql,
     async (tx) => {
+      // The template can't be deleted mid-step, and two Applies on one install take turns (Fable review, 12/4).
+      const [alive] = await tx.query<{ id: number }>("select id from preinspect_templates where id = $1 for share", [data.templateId]);
+      if (!alive) throw new Error("That template is gone. Pick another one.");
+      await tx.query("select 1 from install_inspection_units where install_id = $1 for update", [data.installId]);
       await tx.query("insert into install_inspections (install_id) values ($1) on conflict (install_id) do nothing", [data.installId]);
+      const wrote = { checks: 0, passes: 0, photos: 0, existing: 0, fields: 0 };
       for (const m of plan.machines) {
         const args = [data.installId, m.targetEquipmentId];
+        // Each field only where the install still has none.
         if (m.set.visitKind) {
-          await tx.query("update install_inspection_units set visit_kind = $3 where install_id = $1 and equipment_id = $2 and visit_kind is null", [...args, m.set.visitKind]);
+          const r = await tx.query("update install_inspection_units set visit_kind = $3 where install_id = $1 and equipment_id = $2 and visit_kind is null returning 1", [
+            ...args,
+            m.set.visitKind,
+          ]);
+          if (r.length) {
+            wrote.fields += 1;
+            if (m.set.visitKind === "existing") wrote.existing += 1;
+          }
         }
         if (m.set.coreNeeded) {
-          await tx.query(
-            "update install_inspection_units set core_needed = $3 where install_id = $1 and equipment_id = $2 and coalesce(core_needed, '') not in ('yes', 'no')",
+          const r = await tx.query(
+            "update install_inspection_units set core_needed = $3 where install_id = $1 and equipment_id = $2 and coalesce(core_needed, '') not in ('yes', 'no') returning 1",
             [...args, m.set.coreNeeded],
           );
+          wrote.fields += r.length;
         }
         if (m.set.note) {
-          await tx.query("update install_inspection_units set note = $3 where install_id = $1 and equipment_id = $2 and coalesce(btrim(note), '') = ''", [...args, m.set.note]);
+          const r = await tx.query(
+            "update install_inspection_units set note = $3 where install_id = $1 and equipment_id = $2 and coalesce(btrim(note), '') = '' returning 1",
+            [...args, m.set.note],
+          );
+          wrote.fields += r.length;
         }
         for (const f of m.fills) {
-          // Still empty? Only then does the check take the template's.
-          const [busy] = await tx.query<{ n: number }>(
-            `select (select count(*) from install_inspection_photos where install_id = $1 and equipment_id = $2 and category = $3)
-                  + (select count(*) from install_inspection_items where install_id = $1 and equipment_id = $2 and category = $3
-                       and (status <> 'Not inspected' or coalesce(btrim(notes), '') <> ''))::int as n`,
-            [...args, f.category],
-          );
-          if (Number(busy?.n) > 0) continue;
+          // The check takes the template's only if it's still empty as this saves: no photo, and no status or notes. The
+          // save itself checks, so a tech's save landing meanwhile is never written over.
           if (f.status !== "Not inspected" || f.notes) {
-            await tx.query(
-              `insert into install_inspection_items (install_id, equipment_id, category, status, notes) values ($1, $2, $3, $4, $5)
-               on conflict (install_id, equipment_id, category) do update set status = excluded.status, notes = excluded.notes, updated_at = now()`,
+            const claimed = await tx.query(
+              `insert into install_inspection_items (install_id, equipment_id, category, status, notes)
+               select $1, $2, $3, $4, $5
+                where not exists (select 1 from install_inspection_photos p where p.install_id = $1 and p.equipment_id = $2 and p.category = $3)
+               on conflict (install_id, equipment_id, category) do update set status = excluded.status, notes = excluded.notes, updated_at = now()
+                where install_inspection_items.status = 'Not inspected' and coalesce(btrim(install_inspection_items.notes), '') = ''
+               returning 1`,
               [...args, f.category, f.status, f.notes],
             );
+            if (!claimed.length) continue;
           }
+          let copied = 0;
           if (f.photos) {
-            await tx.query(
+            const rows = await tx.query(
               `insert into install_inspection_photos (install_id, equipment_id, category, caption, mime, data_url, uploaded_by)
                select $1, $2, p.category, p.caption, p.mime, p.data_url, $5
                  from preinspect_template_photos p
                 where p.unit_id = $4 and p.category = $3
+                  and not exists (select 1 from install_inspection_photos t where t.install_id = $1 and t.equipment_id = $2 and t.category = $3)
                 order by p.sort, p.id
-                limit 12`,
+                limit 12
+               returning 1`,
               [...args, f.category, m.templateUnitId, `${who.username} (template)`],
             );
+            copied = rows.length;
           }
+          if (f.status === "Not inspected" && !f.notes && !copied) continue;
+          wrote.checks += 1;
+          wrote.photos += copied;
+          if (f.status === "Pass") wrote.passes += 1;
         }
       }
-      if (plan.fills || plan.machines.some((m) => Object.keys(m.set).length)) {
+      if (wrote.checks || wrote.fields) {
         await tx.query("insert into activity (entity_type, entity_id, actor_name, action, detail) values ('install', $1, $2, 'updated', $3)", [
           data.installId,
           who.username,
-          `Pre-inspection filled from template "${plan.templateName}": ${plural(plan.fills, "check")} (${plan.passes} Pass), ${plural(plan.photos, "photo")}${
-            plan.existing ? `, ${plural(plan.existing, "machine")} set to Existing` : ""
+          `Pre-inspection filled from template "${plan.templateName}": ${plural(wrote.checks, "check")} (${wrote.passes} Pass), ${plural(wrote.photos, "photo")}${
+            wrote.existing ? `, ${plural(wrote.existing, "machine")} set to Existing` : ""
           }.`,
         ]);
       }

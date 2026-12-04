@@ -13,6 +13,7 @@ process.env.DATABASE_URL ||= "postgres://127.0.0.1/katzdesk-test-unused";
 const P = await import("../src/lib/ops/pre-inspection.ts");
 const T = await import("../src/lib/ops/preinspect-templates.ts");
 const { readInspection } = await import("../src/lib/ops/inspection-api.ts");
+const { pgliteSql } = await import("../src/lib/db.ts");
 
 const LINEA = "La Marzocco Linea PB 2 Group";
 const GRINDER = "Mahlkonig E65S Grinder";
@@ -29,8 +30,10 @@ async function fresh() {
        ('u_owner', 'chuy.zz', true, true, 'admin'), ('u_tech', 'tech.zz', true, false, 'service'),
        ('u_rep', 'rep.zz', true, false, 'sales'), ('u_admin', 'admin.zz', true, false, 'admin')`,
   );
-  const sql = { query: async (text, params) => (await pg.query(text, params)).rows };
-  return { pg, sql, q: sql.query };
+  // The app's own client: Apply's one step is a real transaction here.
+  const sql = pgliteSql(pg);
+  const q = async (text, params) => (await pg.query(text, params)).rows;
+  return { pg, sql, q };
 }
 
 /** An install with these machines, its pre-inspection units made the way a load makes them. */
@@ -163,7 +166,9 @@ test("fill: unit fields only when the target has none, the core-hole check only 
   };
   const open = P.templateFillFor(tpl, { visitKind: null, coreNeeded: null, note: "  ", uses: ["power", "space"], checks: [] });
   assert.deepEqual(open.set, { visitKind: "existing", coreNeeded: "yes", note: "Bar 2" });
-  assert.deepEqual(open.fills.map((f) => [f.category, f.status]), [["space", "Pass"], ["core", "Pass"]]);
+  // Set to Existing, it's passed already: its checks stay hidden and empty (fix 5, 12/4).
+  assert.deepEqual(open.fills, []);
+  assert.deepEqual(open.skipped.map((s) => [s.category, s.why]), [["space", "existing equipment: passed already"], ["core", "existing equipment: passed already"]]);
   const chosen = P.templateFillFor(tpl, { visitKind: "new", coreNeeded: "no", note: "Keep", uses: ["power", "space"], checks: [] });
   assert.deepEqual(chosen.set, {}, "someone's own choice stays");
   assert.deepEqual(chosen.fills.map((f) => [f.category, f.status]), [["space", "Pass"]]);
@@ -305,4 +310,133 @@ test("Save needs a name and a machine; apply needs a template and an install tha
   await assert.rejects(T.saveTemplateFromInstall(db.sql, { installId: h.id, name: "   " }, me("u_tech", "tech.zz")), /Name the template/);
   await assert.rejects(T.planTemplateApply(db.sql, { templateId: 999, installId: h.id }), /That template is gone/);
   await db.pg.close();
+});
+
+// ── Fable review fixes (12/4) ──────────────────────────────────────────────────────────────────────────────────────
+
+test("fix 1: a template never turns a machine the desk reads as Existing into New, and New is never copied", () => {
+  const tpl = { visitKind: "new", coreNeeded: null, note: null, checks: [] };
+  const derivedExisting = P.templateFillFor(tpl, { visitKind: null, alreadyInstalled: true, coreNeeded: null, note: null, uses: ["power", "space"], checks: [] });
+  assert.deepEqual(derivedExisting.set, {}, "an account unit with a serial and an install date stays Existing");
+  const fresh = P.templateFillFor(tpl, { visitKind: null, alreadyInstalled: false, coreNeeded: null, note: null, uses: ["power", "space"], checks: [] });
+  assert.deepEqual(fresh.set, {}, "New is the default: nothing to set");
+  const ex = { visitKind: "existing", coreNeeded: null, note: null, checks: [] };
+  assert.deepEqual(P.templateFillFor(ex, { visitKind: null, alreadyInstalled: true, coreNeeded: null, note: null, uses: ["power"], checks: [] }).set, {}, "already Existing: nothing to set");
+  assert.deepEqual(P.templateFillFor(ex, { visitKind: null, alreadyInstalled: false, coreNeeded: null, note: null, uses: ["power"], checks: [] }).set, { visitKind: "existing" });
+});
+
+test("fix 1 (server): a derived-Existing machine keeps its Passed site after a template that chose New", async () => {
+  const db = await fresh();
+  const src = await install(db, "ZZ Source Cafe", [GRINDER]);
+  await db.q("update install_inspection_units set visit_kind = 'new' where install_id = $1", [src.id]);
+  const t = await T.saveTemplateFromInstall(db.sql, { installId: src.id, name: "New grinder" }, me("u_tech", "tech.zz"));
+  const card = await install(db, "ZZ Existing Cafe", [GRINDER]);
+  await db.q("update account_equipment set install_date = '2025-01-10', serial = 'GR-7788', serial_key = 'GR7788' where id = $1", [card.units[0].equipmentId]);
+  const before = await readInspection(db.sql, card.id);
+  assert.equal(before.overall, "Passed", "the desk reads it as Existing");
+  const plan = await T.planTemplateApply(db.sql, { templateId: t.id, installId: card.id });
+  assert.deepEqual(plan.machines[0].set, {});
+  await db.pg.close();
+});
+
+test("fix 2: Fail is said in the confirm, and N/A that may pass the site is too", () => {
+  const m = (fills) => ({ fills, set: {} });
+  const fail = T.applyConfirmText({ fills: 1, passes: 0, fails: 1, nas: 0, photos: 1, existing: 0, machines: [m([{ status: "Fail" }])] });
+  assert.match(fail, /It sets 1 check to Fail, which marks the site Failed\./);
+  assert.match(fail, /It sets no check to Pass\./);
+  const na = T.applyConfirmText({ fills: 1, passes: 0, fails: 0, nas: 1, photos: 0, existing: 0, machines: [m([{ status: "N/A" }])] });
+  assert.match(na, /It sets no check to Pass, but its N\/A checks may still mark the site Passed\./);
+});
+
+test("fix 3: Apply writes nothing over a check that got something inside its step, and the history counts what it wrote", async () => {
+  const db = await fresh();
+  const h = await hilton(db);
+  const t = await T.saveTemplateFromInstall(db.sql, { installId: h.id, name: "Hilton" }, me("u_tech", "tech.zz"));
+  const card = await install(db, "ZZ Race Cafe", [GRINDER]);
+  const g = card.units[0].equipmentId;
+  // Someone saves Power = Fail while Apply runs: the moment Apply opens its step.
+  await db.pg.exec(`
+    create function zz_race() returns trigger language plpgsql as $$
+    begin
+      insert into install_inspection_items (install_id, equipment_id, category, status, notes)
+      values (new.install_id, ${g}, 'power', 'Fail', 'Breaker trips') on conflict do nothing;
+      return new;
+    end $$;
+    create trigger zz_race after insert on install_inspections for each row execute function zz_race();`);
+  const after = await T.applyTemplateToInstall(db.sql, { templateId: t.id, installId: card.id }, me("u_tech", "tech.zz"), { owner: false });
+  const power = after.machines[0].items.find((i) => i.category === "power");
+  assert.deepEqual([power.status, power.notes, power.photos.length], ["Fail", "Breaker trips", 0], "the tech's save stands; no template photos beside it");
+  const log = (await db.q("select detail from activity where entity_type = 'install' and entity_id = $1", [card.id]))[0].detail;
+  assert.match(log, /1 check \(0 Pass\), 0 photos/, "only the Space N/A was written");
+  await db.pg.close();
+});
+
+test("fix 3: Apply is one step: a failure part way leaves the install as it was", async () => {
+  const db = await fresh();
+  const h = await hilton(db);
+  const t = await T.saveTemplateFromInstall(db.sql, { installId: h.id, name: "Hilton" }, me("u_tech", "tech.zz"));
+  const card = await install(db, "ZZ Rollback Cafe", [LINEA, GRINDER]);
+  await db.pg.exec(`
+    create function zz_boom() returns trigger language plpgsql as $$ begin raise exception 'zz photo store down'; end $$;
+    create trigger zz_boom before insert on install_inspection_photos for each row execute function zz_boom();`);
+  await assert.rejects(T.applyTemplateToInstall(db.sql, { templateId: t.id, installId: card.id }, me("u_tech", "tech.zz"), { owner: false }), /zz photo store down/);
+  assert.equal((await db.q("select count(*)::int as n from install_inspection_items where install_id = $1", [card.id]))[0].n, 0);
+  assert.equal((await db.q("select count(*)::int as n from install_inspection_units where install_id = $1 and core_needed is not null", [card.id]))[0].n, 0);
+  await db.pg.close();
+});
+
+test("fix 5: a machine that's Existing here gets no checks: the form hides them and it's passed already", () => {
+  const fill = P.templateFillFor(
+    { visitKind: null, coreNeeded: null, note: null, checks: [{ category: "power", status: "Pass", notes: null, photoCount: 1 }] },
+    { visitKind: "existing", alreadyInstalled: false, coreNeeded: null, note: null, uses: ["power", "space"], checks: [] },
+  );
+  assert.deepEqual(fill.fills, []);
+  assert.deepEqual(fill.skipped.map((s) => [s.category, s.why]), [["power", "existing equipment: passed already"]]);
+});
+
+test("fix 6: Save keeps the core-hole check only when that machine's answer is Yes", async () => {
+  const db = await fresh();
+  const src = await install(db, "ZZ Core Cafe", [LINEA]);
+  const u = src.units[0].equipmentId;
+  await check(db, src.id, u, "core", "Pass", { photos: 1 });
+  await db.q("update install_inspection_units set core_needed = 'no' where install_id = $1", [src.id]);
+  const t = await T.saveTemplateFromInstall(db.sql, { installId: src.id, name: "No core" }, me("u_tech", "tech.zz"));
+  const kept = await db.q(
+    `select (select count(*)::int from preinspect_template_items i join preinspect_template_units x on x.id = i.unit_id where x.template_id = $1 and i.category = 'core') as items,
+            (select count(*)::int from preinspect_template_photos p join preinspect_template_units x on x.id = p.unit_id where x.template_id = $1 and p.category = 'core') as photos`,
+    [t.id],
+  );
+  assert.deepEqual(kept[0], { items: 0, photos: 0 });
+  await db.pg.close();
+});
+
+test("fix 7: an exact catalog model pairs before a looser name match", () => {
+  const tpl = [
+    { catalogModel: GRINDER, equipmentName: LINEA },
+    { catalogModel: LINEA, equipmentName: LINEA },
+  ];
+  const p = P.pairTemplateMachines(tpl, [{ catalogModel: LINEA, equipmentName: "Linea at the bar" }]);
+  assert.deepEqual(p.pairs, [{ template: 1, target: 0 }]);
+});
+
+test("the 12-photo limit holds on Apply, and a template saved by no one is an Admin's to delete", async () => {
+  const db = await fresh();
+  const src = await install(db, "ZZ Many Photos", [GRINDER]);
+  await check(db, src.id, src.units[0].equipmentId, "power", "Pass", { photos: 13 });
+  const t = await T.saveTemplateFromInstall(db.sql, { installId: src.id, name: "Thirteen" }, me("u_tech", "tech.zz"));
+  const card = await install(db, "ZZ Twelve Cafe", [GRINDER]);
+  await T.applyTemplateToInstall(db.sql, { templateId: t.id, installId: card.id }, me("u_tech", "tech.zz"), { owner: false });
+  assert.equal((await db.q("select count(*)::int as n from install_inspection_photos where install_id = $1", [card.id]))[0].n, 12);
+  await db.q("update preinspect_templates set created_by = null where id = $1", [t.id]);
+  await assert.rejects(T.deleteTemplate(db.sql, t.id, { userId: "u_tech", admin: false }), /Only the person who saved it, or an Admin/);
+  await T.deleteTemplate(db.sql, t.id, { userId: "u_admin", admin: true });
+  await db.pg.close();
+});
+
+test("Space held back from Pass says why in the preview", () => {
+  const fill = P.templateFillFor(
+    { visitKind: null, coreNeeded: null, note: null, checks: [{ category: "space", status: "Pass", notes: null, photoCount: 1 }] },
+    { visitKind: null, alreadyInstalled: false, coreNeeded: null, note: null, uses: ["power", "space"], checks: [] },
+  );
+  assert.deepEqual(fill.fills.map((f) => [f.category, f.status, f.held]), [["space", "Not inspected", "no core-hole answer for Pass"]]);
 });

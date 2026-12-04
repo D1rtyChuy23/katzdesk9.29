@@ -118,13 +118,19 @@ function TemplatePicker({ onPick, onClose }: { onPick: (t: PreinspectTemplate) =
       <DialogTitle>Apply a Template</DialogTitle>
       <DialogDescription>Pick a saved site. You'll see what it fills before anything changes.</DialogDescription>
       {list.isLoading ? <p className="mt-3 text-sm text-muted-foreground">Loading templates…</p> : null}
+      {list.isError ? (
+        <p className="mt-3 text-sm text-destructive" data-testid="template-list-error">
+          {list.error instanceof Error ? list.error.message : "Could not load the templates."}
+        </p>
+      ) : null}
       {list.data && !list.data.length ? (
         <p className="mt-3 text-sm text-muted-foreground" data-testid="template-none">
           No templates yet. Use Save as template on a pre-inspected install first.
         </p>
       ) : null}
+      {list.data?.length ? (
       <ul className="mt-3 divide-y divide-border rounded-md border border-border" data-testid="template-list">
-        {(list.data ?? []).map((t) => (
+        {list.data.map((t) => (
           <li key={t.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid={`template-${t.id}`}>
             <span className="min-w-0 flex-1">
               <span className="block font-medium break-words">{t.name}</span>
@@ -136,17 +142,17 @@ function TemplatePicker({ onPick, onClose }: { onPick: (t: PreinspectTemplate) =
             {deleting === t.id ? (
               <span className="flex items-center gap-2">
                 <span className="text-xs">Delete it?</span>
-                <Button type="button" size="sm" variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate(t.id)} data-testid={`template-delete-yes-${t.id}`}>
+                <Button type="button" size="sm" variant="destructive" className="max-sm:h-10" disabled={remove.isPending} onClick={() => remove.mutate(t.id)} data-testid={`template-delete-yes-${t.id}`}>
                   Delete
                 </Button>
-                <Button type="button" size="sm" variant="outline" onClick={() => setDeleting(null)}>
+                <Button type="button" size="sm" variant="outline" className="max-sm:h-10" onClick={() => setDeleting(null)}>
                   Keep
                 </Button>
               </span>
             ) : (
               <span className="flex items-center gap-2">
                 {t.canDelete ? (
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setDeleting(t.id)} data-testid={`template-delete-${t.id}`}>
+                  <Button type="button" size="sm" variant="ghost" className="max-sm:h-10" onClick={() => setDeleting(t.id)} data-testid={`template-delete-${t.id}`}>
                     Delete
                   </Button>
                 ) : null}
@@ -158,6 +164,7 @@ function TemplatePicker({ onPick, onClose }: { onPick: (t: PreinspectTemplate) =
           </li>
         ))}
       </ul>
+      ) : null}
       <div className="mt-3 flex justify-end">
         <Button type="button" variant="outline" onClick={onClose}>
           Close
@@ -170,13 +177,16 @@ function TemplatePicker({ onPick, onClose }: { onPick: (t: PreinspectTemplate) =
 function fillText(m: TemplateApplyMachine): string {
   if (!m.fills.length) return "Nothing to fill";
   return m.fills
-    .map((f) => `${f.label}: ${f.status === "Not inspected" ? "photos and notes only" : f.status}${f.photoCount ? ` (${plural(f.photoCount, "photo")})` : ""}`)
+    .map(
+      (f) =>
+        `${f.label}: ${f.status === "Not inspected" ? `photos and notes only${f.held ? ` (${f.held})` : ""}` : f.status}${f.photoCount ? ` (${plural(f.photoCount, "photo")})` : ""}`,
+    )
     .join(" · ");
 }
 
 function setText(m: TemplateApplyMachine): string {
   return [
-    m.set.visitKind === "existing" ? "set to Existing (passed automatically)" : m.set.visitKind === "new" ? "set to New install" : "",
+    m.set.visitKind === "existing" ? "set to Existing (passed automatically)" : "",
     m.set.coreNeeded ? `core hole: ${m.set.coreNeeded === "yes" ? "Yes" : "No"}` : "",
     m.set.note ? `note: ${m.set.note}` : "",
   ]
@@ -200,6 +210,9 @@ function ApplyConfirm({
   const plan = useQuery({
     queryKey: ["preinspect-template-plan", template.id, view.installId],
     queryFn: () => previewPreinspectTemplate({ data: { templateId: template.id, installId: view.installId } }),
+    // Always fresh: a reopened confirm never shows what the last Apply already filled.
+    gcTime: 0,
+    staleTime: 0,
   });
   const apply = useMutation({
     mutationFn: () => applyPreinspectTemplate({ data: { templateId: template.id, installId: view.installId } }),
@@ -230,7 +243,11 @@ function ApplyConfirm({
                   <span className="block font-medium break-words">{m.targetName}</span>
                   <span className="block text-xs text-muted-foreground break-words">from the template's {m.templateName}</span>
                   <span className="mt-1 block break-words">{fillText(m)}</span>
-                  {setText(m) ? <span className="block text-xs break-words">{setText(m)}</span> : null}
+                  {setText(m) ? (
+                    <span className="line-clamp-3 block text-xs break-words" title={setText(m)}>
+                      {setText(m)}
+                    </span>
+                  ) : null}
                   {m.skipped.length ? (
                     <span className="block text-xs text-muted-foreground break-words">
                       Left alone: {m.skipped.map((s) => `${s.label} (${s.why})`).join(", ")}
@@ -239,11 +256,7 @@ function ApplyConfirm({
                 </li>
               ))}
             </ul>
-          ) : (
-            <p className="mt-3 text-sm" data-testid="template-no-match">
-              No machine here matches a machine on this template by model.
-            </p>
-          )}
+          ) : null}
           {p.unmatchedTarget.length ? (
             <p className="mt-2 text-xs text-muted-foreground break-words" data-testid="template-unmatched-here">
               Here, with no machine on the template (left alone): {p.unmatchedTarget.map((u) => u.name).join(", ")}
