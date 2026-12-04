@@ -235,3 +235,23 @@ test("fix: the Machine page's return line doesn't say it can be put back", async
     await close();
   }
 });
+
+test("a locked unit comes off only for an Admin: a warehouse user's return is refused and nothing moves (12/4)", async () => {
+  const { sql, q, close } = await db();
+  try {
+    const p = await placed(sql, q, "ZZ-RT-12");
+    await q("update account_equipment set locked_at = now(), locked_by = 'boss.zz' where id = $1", [p.unitId]);
+    await assert.rejects(
+      () => api.returnAssetToWarehouseFor(sql, RETURN(p.assetId), { userId: "u_wh" }),
+      new RegExp(`SN ZZ-RT-12 on ${CAFE} is locked by boss\\.zz\\. Only an Admin can return it`),
+    );
+    assert.equal((await record(q, p.assetId)).status, "at-account");
+    assert.equal((await unitsOn(q, p.machineId)).length, 1);
+    // Unlocked, the same user's return goes through as before.
+    await q("update account_equipment set locked_at = null, locked_by = null where id = $1", [p.unitId]);
+    await api.returnAssetToWarehouseFor(sql, RETURN(p.assetId), { userId: "u_wh" });
+    assert.deepEqual(await unitsOn(q, p.machineId), []);
+  } finally {
+    await close();
+  }
+});

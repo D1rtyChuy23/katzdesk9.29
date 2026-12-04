@@ -37,7 +37,8 @@ export type MenuTo =
   | "/invoices"
   | "/analytics"
   | "/settings"
-  | "/access";
+  | "/access"
+  | "/link-check";
 
 export type MenuItem = {
   to: MenuTo;
@@ -127,6 +128,8 @@ export const SIDE_MENU: MenuGroup[] = [
     items: [
       { to: "/settings", label: "Settings" },
       { to: "/access", label: "Access", admin: true },
+      // Every record checked against the account and machine it names, and the review tools that fix them (12/4).
+      { to: "/link-check", label: "Link Check", admin: true },
     ],
   },
 ];
@@ -149,4 +152,9 @@ export function menuFor(role: DeskRole | null | undefined, isAdmin?: boolean): M
     return true;
   };
   return SIDE_MENU.map((g) => ({ ...g, items: g.items.filter(sees) })).filter((g) => g.items.length);
+}
+
+/** Where the logo goes: each role's own first page (12/4: a sales rep's is Customers, as sign-in already opens). */
+export function homeFor(role: DeskRole | null | undefined): "/" | "/customers" | "/warehouse" {
+  return role === "sales" ? "/customers" : role === "warehouse" ? "/warehouse" : "/";
 }

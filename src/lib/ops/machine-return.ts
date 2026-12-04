@@ -20,8 +20,22 @@ import { IN_STOCK, staleOnAccountRows, unitsOffOnReturn, type ReturningRecord, t
  * lock doesn't stop it (Chuy, 12/4); the copy keeps the lock with the record. An Eversys module still on a unit refuses
  * it, as Retire does, before anything is written.
  */
-export async function takeUnitsOff(tx: Sql, units: UnitOff[], by: { userId: string | null; name: string | null }, line: (u: UnitOff) => string): Promise<UnitOff[]> {
+export async function takeUnitsOff(
+  tx: Sql,
+  units: UnitOff[],
+  by: { userId: string | null; name: string | null },
+  line: (u: UnitOff) => string,
+  /** A locked unit comes off only for an Admin (Chuy, 12/4), as Remove on the Equipment tab is the Admin's. */
+  opts: { allowLocked: boolean } = { allowLocked: true },
+): Promise<UnitOff[]> {
   for (const u of units) {
+    if (!opts.allowLocked) {
+      const [lock] = await tx.query<{ locked_by: string | null }>("select locked_by from account_equipment where id = $1 and locked_at is not null", [u.unitId]);
+      if (lock)
+        throw new Error(
+          `${unitWord(u.serial)} on ${u.customer} is locked${lock.locked_by ? ` by ${lock.locked_by}` : ""}. Only an Admin can return it, because the return takes it off the account.`,
+        );
+    }
     const [mod] = await tx.query<{ module_id: string }>("select module_id from modules where assigned_unit_id = $1 limit 1", [u.unitId]);
     if (mod) throw new Error(`Eversys module ${mod.module_id} is still on ${unitWord(u.serial)} at ${u.customer}. Swap it or return it first.`);
   }
@@ -43,8 +57,9 @@ export async function takeMachineOffAccounts(
   tx: Sql,
   rec: ReturningRecord,
   by: { userId: string | null; name: string | null },
+  opts: { allowLocked: boolean } = { allowLocked: true },
 ): Promise<UnitOff[]> {
-  return takeUnitsOff(tx, await unitsOffOnReturn(tx, rec), by, (u) => `Returned to the warehouse: ${unitWord(u.serial)}`);
+  return takeUnitsOff(tx, await unitsOffOnReturn(tx, rec), by, (u) => `Returned to the warehouse: ${unitWord(u.serial)}`, opts);
 }
 
 /**

@@ -231,6 +231,8 @@ export type BackfillSheet = {
   sheet: string;
   kind: "charges" | "invoices" | "both";
   rows: number;
+  /** Rows in this sheet with no WO (12/4: said per file, not as one total after the last file). */
+  skipped: number;
   used: string[];
   unused: string[];
   missing: string[];
@@ -324,6 +326,7 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
       });
       const missing = cols.has("invoice") && !cols.has("invoiceStatus") ? ["Invoice status"] : [];
       let rows = 0;
+      let noWo = 0;
       for (let i = at + 1; i < sheet.matrix.length; i++) {
         const row = sheet.matrix[i] ?? [];
         if (row.every((c) => !cellText(c))) continue;
@@ -332,6 +335,7 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
         const key = woMatchKey(wo);
         if (!/^\d+$/.test(key)) {
           out.skipped += 1;
+          noWo += 1;
           continue;
         }
         rows += 1;
@@ -391,6 +395,7 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
         sheet: sheet.name,
         kind: hasLines && hasInvoices ? "both" : hasLines ? "charges" : "invoices",
         rows,
+        skipped: noWo,
         used,
         unused,
         missing,
