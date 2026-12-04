@@ -20,7 +20,7 @@ import { IN_STOCK, staleOnAccountRows, unitsOffOnReturn, type ReturningRecord, t
  * lock doesn't stop it (Chuy, 12/4); the copy keeps the lock with the record. An Eversys module still on a unit refuses
  * it, as Retire does, before anything is written.
  */
-async function takeUnitsOff(tx: Sql, units: UnitOff[], by: { userId: string | null; name: string | null }, line: (u: UnitOff) => string): Promise<UnitOff[]> {
+export async function takeUnitsOff(tx: Sql, units: UnitOff[], by: { userId: string | null; name: string | null }, line: (u: UnitOff) => string): Promise<UnitOff[]> {
   for (const u of units) {
     const [mod] = await tx.query<{ module_id: string }>("select module_id from modules where assigned_unit_id = $1 limit 1", [u.unitId]);
     if (mod) throw new Error(`Eversys module ${mod.module_id} is still on ${unitWord(u.serial)} at ${u.customer}. Swap it or return it first.`);

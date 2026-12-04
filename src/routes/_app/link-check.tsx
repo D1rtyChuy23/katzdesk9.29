@@ -8,6 +8,8 @@ import { getLinkCheck, placePulledForInstalled, type NameLinkReport, type NameSa
 import { notLoadedText } from "@/lib/ops/load-problem";
 import { MACHINE_STATUS_LABEL } from "@/lib/ops/machine-status";
 import { takeStaleOff } from "@/lib/ops/machine-return";
+import { reviewMachine, type ReviewChoice } from "@/lib/ops/machine-review";
+import type { StaleRow } from "@/lib/ops/machine-moves";
 import { getReadById, listGapText, setReadById, sweepReadIds, type IdFix, type ListDiff, type ReadByIdArea } from "@/lib/ops/read-by-id";
 
 export const Route = createFileRoute("/_app/link-check")({ component: Page });
@@ -16,7 +18,7 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 
 /**
  * Link Check (Phase 0 of "One Record Per Machine Plan", 11/24): how records point at customers and machines today.
- * Read-only (but for Set ids, the area switches, Place them and Take them off), admins only. Its counts decide what the next phases backfill and what needs a person first.
+ * Read-only (but for Set ids, the area switches, Place them, Take them off and the machine review), admins only. Its counts decide what the next phases backfill and what needs a person first.
  */
 function Page() {
   const q = useQuery({ queryKey: ["link-check"], queryFn: () => getLinkCheck(), staleTime: 60_000 });
@@ -263,7 +265,7 @@ function Page() {
                           </span>
                           {g.reason === "returned after it was placed" ? "" : " (check which is right: the rack or the account)"}
                           {": "}
-                          {g.samples.map((x, i) => (
+                          {g.samples.slice(0, 5).map((x, i) => (
                             <span key={x.machineId}>
                               {i ? ", " : ""}
                               <Link to="/machines/$machineId" params={{ machineId: String(x.machineId) }} className="underline underline-offset-2">
@@ -273,12 +275,13 @@ function Page() {
                               {x.returnedAt ? `, returned ${x.returnedAt}` : ""})
                             </span>
                           ))}
-                          {g.count > g.samples.length ? ` …and ${fmt(g.count - g.samples.length)} more` : ""}
+                          {g.count > 5 ? ` …and ${fmt(g.count - 5)} more` : ""}
                         </li>
                       ))}
                     </ul>
                   ) : null}
                   <TakeStaleOff count={r.machines.staleOnAccount.find((g) => g.reason === "returned after it was placed")?.count ?? 0} />
+                  <MachineReview rows={r.machines.staleOnAccount.flatMap((g) => g.samples)} left={r.machines.staleLeft ?? []} />
                 </li>
               ) : null}
               {r.machines.mismatchesBothWays ? (
@@ -458,6 +461,113 @@ function PlacePulled({ count }: { count: number }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const REVIEW_DONE: Record<ReviewChoice, string> = { account: "Account is right", rack: "Rack is right", leave: "Left as it is", undo: "Back on the list" };
+
+/**
+ * The review list (12/4): each machine on a rack and still on an account, decided one at a time. "Account is right"
+ * puts the warehouse record at that account; "Rack is right" takes the unit off (as Return does, asked first); "Leave
+ * it" takes it off the list, with Undo below.
+ */
+function MachineReview({ rows, left }: { rows: StaleRow[]; left: (StaleRow & { by: string | null; at: string })[] }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState<number | null>(null);
+  const decide = useMutation({
+    mutationFn: (v: { machineId: number; choice: ReviewChoice }) => reviewMachine({ data: v }),
+    onSuccess: (r, v) => {
+      setAsking(null);
+      toast.success(`${REVIEW_DONE[v.choice]}: ${r.message}`);
+      void qc.invalidateQueries({ queryKey: ["link-check"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save it"),
+  });
+  if (!rows.length && !left.length) return null;
+  const busy = decide.isPending;
+  return (
+    <div className="mt-2" data-testid="machine-review">
+      {rows.length ? (
+        <Button size="sm" variant="outline" onClick={() => setOpen((v) => !v)} data-testid="machine-review-toggle">
+          {open ? "Hide the review list" : `Review them one by one (${fmt(rows.length)})…`}
+        </Button>
+      ) : null}
+      {open && rows.length ? (
+        <ul className="mt-2 max-w-4xl divide-y divide-border rounded-md border border-border" data-testid="machine-review-list">
+          {rows.map((x) => (
+            <li key={x.machineId} className="flex flex-wrap items-center gap-x-3 gap-y-1 p-2 text-sm" data-testid="machine-review-row">
+              <span className="min-w-0 flex-1">
+                <Link to="/machines/$machineId" params={{ machineId: String(x.machineId) }} className="font-medium underline underline-offset-2">
+                  {x.serial ? `SN ${x.serial}` : `machine #${x.machineId}`}
+                </Link>
+                {x.model ? ` · ${x.model}` : ""}
+                <span className="block text-xs text-muted-foreground">
+                  On {x.customer}
+                  {x.accounts > 1 ? ` and ${x.accounts - 1} more ${x.accounts === 2 ? "account" : "accounts"}` : ""} · warehouse record {x.whStatus ?? "?"}
+                  {x.whPlace ? ` at ${x.whPlace}` : ""} · {x.reason}
+                  {x.returnedAt ? ` (returned ${x.returnedAt})` : ""}
+                </span>
+              </span>
+              {asking === x.machineId ? (
+                <span className="flex flex-wrap items-center gap-2" data-testid="machine-review-rack-confirm">
+                  <span className="text-xs">Take its unit off {x.customer}? It stays in its history.</span>
+                  <Button size="sm" disabled={busy} onClick={() => decide.mutate({ machineId: x.machineId, choice: "rack" })} data-testid="machine-review-rack-go">
+                    Take it off
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAsking(null)}>
+                    Cancel
+                  </Button>
+                </span>
+              ) : (
+                <span className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || x.accounts > 1}
+                    title={x.accounts > 1 ? "Its units are on more than one account: check them by hand." : `The warehouse record goes to ${x.customer}`}
+                    onClick={() => decide.mutate({ machineId: x.machineId, choice: "account" })}
+                    data-testid="machine-review-account"
+                  >
+                    Account is right
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => setAsking(x.machineId)} data-testid="machine-review-rack">
+                    Rack is right…
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide.mutate({ machineId: x.machineId, choice: "leave" })} data-testid="machine-review-leave">
+                    Leave it
+                  </Button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {left.length ? (
+        <details className="mt-2 text-sm" data-testid="machine-review-left">
+          <summary className="cursor-pointer text-muted-foreground">{fmt(left.length)} left as they are</summary>
+          <ul className="mt-1 ml-4 list-disc space-y-0.5">
+            {left.map((x) => (
+              <li key={x.machineId}>
+                <Link to="/machines/$machineId" params={{ machineId: String(x.machineId) }} className="underline underline-offset-2">
+                  {x.serial ? `SN ${x.serial}` : `machine #${x.machineId}`}
+                </Link>{" "}
+                ({x.customer}){x.by ? ` · by ${x.by}` : ""}{" "}
+                <button
+                  type="button"
+                  className="text-xs underline underline-offset-2"
+                  disabled={busy}
+                  onClick={() => decide.mutate({ machineId: x.machineId, choice: "undo" })}
+                  data-testid="machine-review-undo"
+                >
+                  Undo
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </div>
   );
 }

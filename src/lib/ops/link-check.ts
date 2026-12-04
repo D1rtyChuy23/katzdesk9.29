@@ -3,7 +3,7 @@ import { getSql, type Sql } from "@/lib/db";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { isWalkIn, normalizeCustomerKey } from "@/lib/ops/customer-key";
 import { findUnitMismatches, type UnitMismatch } from "@/lib/ops/inspection-api";
-import { classifyPulledRecord, placeInstalledRecords, staleOnAccountRows, type KeptReason, type PulledRecord, type StaleReason } from "@/lib/ops/machine-moves";
+import { classifyPulledRecord, placeInstalledRecords, leftMachines, staleOnAccountRows, type KeptReason, type PulledRecord, type StaleReason, type StaleRow } from "@/lib/ops/machine-moves";
 
 /**
  * Link Check (Phase 0 of "One Record Per Machine Plan", Chuy 11/24): a read-only look at how records point at customers
@@ -245,7 +245,9 @@ export type MachineReport = {
    * Machines on a rack whose unit is still listed on an account, by why (12/4): returned after it was placed (Return
    * before #244 left the unit; "Take them off" handles these), or not (a person checks which record is right).
    */
-  staleOnAccount?: { reason: StaleReason; count: number; samples: { machineId: number; serial: string | null; customer: string; returnedAt: string | null }[] }[];
+  staleOnAccount?: { reason: StaleReason; count: number; samples: StaleRow[] }[];
+  /** Machines on that list a person left as they are (12/4): a loaner, a shop machine. Undo puts one back. */
+  staleLeft?: (StaleRow & { by: string | null; at: string })[];
   links: { rebuildMachinesNoAsset: number; rebuildMachinesMissingAsset: number; modulesMissingUnit: number; ticketUnits: number; inspectionUnits: number };
   /**
    * The rows that name one of a machine's records, with the machine itself (phase M2), when they have the column.
@@ -452,6 +454,7 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
       : null;
   const pulledInstalled = machineTable ? await pulledForInstalled(sql) : null;
   const staleOnAccount = machineTable ? groupStale(await staleOnAccountRows(sql)) : null;
+  const staleLeft = machineTable ? await leftRows(sql) : null;
   const returnedCopies = has("account_equipment_retired", "off_kind")
     ? await count(sql, "select count(*)::int as n from account_equipment_retired where off_kind = 'returned'")
     : null;
@@ -574,6 +577,7 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
       ...(mismatchesBothWays ? { mismatchesBothWays } : {}),
       ...(pulledInstalled ? { pulledInstalled } : {}),
       ...(staleOnAccount ? { staleOnAccount } : {}),
+      ...(staleLeft ? { staleLeft } : {}),
       ...(machineLinks.length ? { machineLinks } : {}),
       installLists: { installs: listInstalls, rows: rowsTotal, rowsWithoutUnit, rowsDangling },
     },
@@ -586,14 +590,18 @@ const PULLED_ORDER: PulledInstalledReason[] = ["waiting on a move", "locked", "n
 
 const STALE_ORDER: StaleReason[] = ["returned after it was placed", "no Return on record", "its unit was added after it came back"];
 
-/** Machines on a rack and still listed on an account, grouped by why (up to 25 each, so the ones to check are listed). */
-function groupStale(rows: Awaited<ReturnType<typeof staleOnAccountRows>>): NonNullable<MachineReport["staleOnAccount"]> {
+/** Machines on a rack and still listed on an account, grouped by why (up to 100 each: the review list shows them all). */
+function groupStale(rows: StaleRow[]): NonNullable<MachineReport["staleOnAccount"]> {
   return STALE_ORDER.flatMap((reason) => {
     const mine = rows.filter((r) => r.reason === reason);
-    return mine.length
-      ? [{ reason, count: mine.length, samples: mine.slice(0, 25).map((r) => ({ machineId: r.machineId, serial: r.serial, customer: r.customer, returnedAt: r.returnedAt })) }]
-      : [];
+    return mine.length ? [{ reason, count: mine.length, samples: mine.slice(0, 100) }] : [];
   });
+}
+
+/** The machines left as they are, still on a rack and on an account, with who left them and when. */
+async function leftRows(sql: Sql): Promise<NonNullable<MachineReport["staleLeft"]>> {
+  const who = new Map((await leftMachines(sql)).map((x) => [x.machineId, x]));
+  return (await staleOnAccountRows(sql, { left: true })).map((r) => ({ ...r, by: who.get(r.machineId)?.by ?? null, at: who.get(r.machineId)?.at ?? "" }));
 }
 
 /** Warehouse records still pulled for an Installed install, grouped by why (up to 5 samples each). */
