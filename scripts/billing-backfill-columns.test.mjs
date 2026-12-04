@@ -52,7 +52,7 @@ const invoicesOf = async (sql, id) =>
 /** WO-1131: invoiced already (locked), INV10198 Open $300.00 as the 11/19 file had it, plus an older invoice unchanged. */
 async function mulliRico(sql) {
   const id = await ticket(sql, { wo: "WO-1131", customer: MULLI, so: "SO8638" });
-  await sql.query("update service_jobs set billed_at = '2026-11-19 15:00-06', po = 'PO 4410' where id = $1", [id]);
+  await sql.query("update service_jobs set billed_at = '2026-11-19 15:00-06', po = 'PO 4410', corrigo_net = 300 where id = $1", [id]);
   await sql.query("insert into ticket_charges (job_id, item, description, qty, rate, kind, sort) values ($1, 'Service : SERVICELABOR', 'Labor', 2, 150, 'labor', 1)", [id]);
   await sql.query(
     `insert into ticket_invoices (job_id, ns_invoice, ns_so, invoice_date, status, total, amount_remaining, source) values
@@ -90,8 +90,13 @@ test("the Dec 3 export's columns: INV10198 is an update, Open $300.00 → Paid I
 
   await api.applyBillingBackfillFor(sql, f, "u-owner", { hash: p.hash, skip: [] });
   assert.deepEqual(await invoicesOf(sql, id), ["INV10002 SO8638 2026-11-14 Paid In Full 120.00 0.00", "INV10198 SO8638 2026-11-19 Paid In Full 0.00 0.00"]);
-  const job = (await sql.query("select ns_so, po, discount_kind, to_char(billed_at at time zone 'America/Chicago', 'YYYY-MM-DD') as billed_on from service_jobs where id = $1", [id]))[0];
-  assert.deepEqual(job, { ns_so: "SO8638", po: "PO 4410", discount_kind: null, billed_on: "2026-11-19" }, "SO, P.O., discount and billed date kept");
+  const job = (
+    await sql.query(
+      "select ns_so, po, discount_kind, corrigo_net::text as corrigo_net, to_char(billed_at at time zone 'America/Chicago', 'YYYY-MM-DD') as billed_on from service_jobs where id = $1",
+      [id],
+    )
+  )[0];
+  assert.deepEqual(job, { ns_so: "SO8638", po: "PO 4410", discount_kind: null, corrigo_net: "300.00", billed_on: "2026-11-19" }, "SO, P.O., discount, Corrigo net and billed date kept");
   const lines = await sql.query("select item, qty::text, rate::text from ticket_charges where job_id = $1", [id]);
   assert.deepEqual(lines, [{ item: "Service : SERVICELABOR", qty: "2.00", rate: "150.00" }], "charges kept");
   const log = (await sql.query("select detail from activity where entity_id = $1 and detail like 'Billing Backfill%'", [id]))[0].detail;
