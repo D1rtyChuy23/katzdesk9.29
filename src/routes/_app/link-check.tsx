@@ -393,7 +393,7 @@ function PlacePulled({ count }: { count: number }) {
     mutationFn: () => placePulledForInstalled(),
     onSuccess: (r) => {
       setConfirming(false);
-      const msg = `Placed ${fmt(r.placed)} ${r.placed === 1 ? "record" : "records"}${r.kept ? ` · ${fmt(r.kept)} stay pulled` : ""}`;
+      const msg = `Placed ${fmt(r.placed)} ${r.placed === 1 ? "record" : "records"}${r.kept ? ` · ${fmt(r.kept)} ${r.kept === 1 ? "stays" : "stay"} pulled` : ""}`;
       if (r.failed.length) toast.error(`${msg} · ${r.failed.length} install${r.failed.length === 1 ? "" : "s"} failed: ${r.failed.map((f) => `#${f.installId} (${f.error})`).join(", ")}`);
       else toast.success(msg);
       void qc.invalidateQueries({ queryKey: ["link-check"] });
