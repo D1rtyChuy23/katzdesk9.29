@@ -189,17 +189,63 @@ export const IN_STOCK = (a: string) =>
 
 export type StaleReason = "returned after it was placed" | "no Return on record" | "its unit was added after it came back";
 
+/** Machines a person left as they are on Link Check's review list (12/4), in desk_settings as JSON. */
+export const MACHINE_REVIEW_LEFT_KEY = "machine_review_left";
+export type LeftMachine = { machineId: number; by: string | null; at: string };
+
+export async function leftMachines(sql: Pick<Sql, "query">): Promise<LeftMachine[]> {
+  const [row] = await sql
+    .query<{ value: string | null }>("select value from desk_settings where key = $1", [MACHINE_REVIEW_LEFT_KEY])
+    .catch(() => [] as { value: string | null }[]);
+  try {
+    const list = JSON.parse(row?.value ?? "[]");
+    return Array.isArray(list) ? list.filter((x) => Number.isInteger(x?.machineId)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export type StaleRow = {
+  machineId: number;
+  assetId: number;
+  serial: string | null;
+  model: string | null;
+  customer: string;
+  /** How many accounts its units are on (more than one: check by hand). */
+  accounts: number;
+  /** The warehouse record: "ready", "deployed", its place (a site id) and spot. */
+  whStatus: string | null;
+  whSite: string | null;
+  whSpot: string | null;
+  returnedAt: string | null;
+  reason: StaleReason;
+};
+
 /**
  * Machines on a rack whose unit is still listed on an account (Link Check's "on an account and also in the warehouse"),
  * each with why: returned to the barn after every unit on it was put on its account (Return before #244 left the unit:
  * "Take them off" handles these), or not (a person checks: the account may be right and the rack record stale).
+ * Machines a person left as they are are left out (`left` true lists only those).
  */
-export async function staleOnAccountRows(
-  sql: Pick<Sql, "query">,
-): Promise<{ machineId: number; assetId: number; serial: string | null; customer: string; returnedAt: string | null; reason: StaleReason }[]> {
-  const rows = await sql.query<{ machine_id: number; asset_id: number; serial: string | null; customer: string; returned_day: string | null; after: boolean | null }>(
+export async function staleOnAccountRows(sql: Pick<Sql, "query">, opts: { left?: boolean } = {}): Promise<StaleRow[]> {
+  const left = new Set((await leftMachines(sql)).map((x) => x.machineId));
+  const rows = await sql.query<{
+    machine_id: number;
+    asset_id: number;
+    serial: string | null;
+    model: string | null;
+    customer: string;
+    accounts: number;
+    wh_status: string | null;
+    wh_site: string | null;
+    wh_spot: string | null;
+    returned_day: string | null;
+    after: boolean | null;
+  }>(
     `with rec as (
-       select distinct on (a.machine_id) a.machine_id, a.id as asset_id, nullif(btrim(a.serial), '') as serial
+       select distinct on (a.machine_id) a.machine_id, a.id as asset_id, nullif(btrim(a.serial), '') as serial, a.model,
+              a.status as wh_status, nullif(btrim(a.site), '') as wh_site,
+              nullif(concat_ws('-', nullif(btrim(a.pallet), ''), a.level::text, a.line_no::text), '') as wh_spot
          from assets a
         where a.machine_id is not null and ${IN_STOCK("a")}
           and exists (select 1 from account_equipment e where e.machine_id = a.machine_id)
@@ -208,22 +254,30 @@ export async function staleOnAccountRows(
      t as (
        select rec.*,
               (select e.customer from account_equipment e where e.machine_id = rec.machine_id order by e.id limit 1) as customer,
+              (select count(distinct lower(btrim(e.customer))) from account_equipment e where e.machine_id = rec.machine_id)::int as accounts,
               (select max(c.created_at) from activity c where c.entity_type = 'asset' and c.entity_id = rec.asset_id and c.action = 'returned') as returned_at,
               (select max(e.created_at) from account_equipment e where e.machine_id = rec.machine_id) as unit_at
          from rec
      )
-     select machine_id, asset_id, serial, customer,
+     select machine_id, asset_id, serial, model, customer, accounts, wh_status, wh_site, wh_spot,
             to_char(returned_at at time zone 'America/Chicago', 'YYYY-MM-DD') as returned_day,
             returned_at > unit_at as after
        from t
-      order by machine_id`,
+      order by lower(customer), machine_id`,
   );
-  return rows.map((r) => ({
-    machineId: Number(r.machine_id),
-    assetId: Number(r.asset_id),
-    serial: r.serial,
-    customer: r.customer,
-    returnedAt: r.returned_day,
-    reason: r.returned_day == null ? "no Return on record" : r.after ? "returned after it was placed" : "its unit was added after it came back",
-  }));
+  return rows
+    .filter((r) => left.has(Number(r.machine_id)) === Boolean(opts.left))
+    .map((r) => ({
+      machineId: Number(r.machine_id),
+      assetId: Number(r.asset_id),
+      serial: r.serial,
+      model: r.model,
+      customer: r.customer,
+      accounts: Number(r.accounts),
+      whStatus: r.wh_status,
+      whSite: r.wh_site,
+      whSpot: r.wh_spot,
+      returnedAt: r.returned_day,
+      reason: r.returned_day == null ? "no Return on record" : r.after ? "returned after it was placed" : "its unit was added after it came back",
+    }));
 }
