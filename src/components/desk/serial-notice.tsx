@@ -224,8 +224,8 @@ export function SerialPullField({
         <DialogContent>
           <DialogTitle>Serial On Another Account</DialogTitle>
           <DialogDescription>
-            {pending?.notice} Move it to this install, or cancel and leave it. Moving takes it off {pending?.moveFrom}; it stays on that
-            account's Retired list, where Put back brings it back.
+            {pending?.notice} Move it to this install, or cancel and leave it. Moving takes it off {pending?.moveFrom} onto this install&apos;s
+            account, the same machine with its history; {pending?.moveFrom} lists it under &ldquo;Machines that were here&rdquo;.
             {isAdmin ? "" : " Moving a unit between accounts is an Admin's: your yes asks an Admin, and it moves when they confirm."}
           </DialogDescription>
           <div className="mt-4 flex flex-wrap justify-end gap-2">

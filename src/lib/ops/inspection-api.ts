@@ -652,6 +652,19 @@ function listIndexOf(pieces: Piece[], linked: AcctUnit[], catalog: string[], equ
   return open.length === 1 ? open[0]!.i : -1;
 }
 
+/** Units a completed install's rows name (by unit id or exact serial) that are on another account now. */
+async function movedAway(sql: Sql, customer: string, pieces: Piece[]): Promise<{ ids: Set<number>; keys: Set<string> }> {
+  const ids = pieces.map((p) => p.unitId).filter((x): x is number => x != null).map(Number);
+  const keys = pieces.map((p) => serialKey(p.serial)).filter(Boolean);
+  if (!ids.length && !keys.length) return { ids: new Set(), keys: new Set() };
+  const rows = await sql.query<{ id: number; serial_key: string | null }>(
+    `select id, serial_key from account_equipment
+      where lower(btrim(customer)) <> lower(btrim($1)) and (id = any($2::int[]) or (katz_serial_counts(serial_key) and serial_key = any($3::text[])))`,
+    [customer, ids, keys],
+  );
+  return { ids: new Set(rows.map((r) => Number(r.id))), keys: new Set(rows.map((r) => r.serial_key).filter((k): k is string => !!k)) };
+}
+
 /**
  * Keep what is about to come off this install for one unit (11/19): its row on the list, and its checks, photos, link
  * and account record, under the install's Removed with Put back. Run before the deletes. $1 install, $2 unit, $3 row.
@@ -730,7 +743,7 @@ export async function unitsDroppedBy(sql: Sql, installId: number, next: Omit<Lis
  * Take this unit off the install's equipment list on every open install whose visit has it (not installed, not
  * archived), and off those visits, so the next load does not put it back. Used when the unit leaves the account.
  */
-export async function takeUnitOffOpenInstalls(sql: Sql, equipmentId: number): Promise<number[]> {
+export async function takeUnitOffOpenInstalls(sql: Sql, equipmentId: number, opts: { keep?: boolean } = {}): Promise<number[]> {
   const installs = await sql.query<ListRow & { id: number }>(
     `select i.id, i.equipment, i.serial, i.power_voltage, i.machines from installs i
       where i.archived = false and coalesce(i.complete, false) = false
@@ -743,6 +756,9 @@ export async function takeUnitOffOpenInstalls(sql: Sql, equipmentId: number): Pr
   for (const row of installs) {
     const pieces = piecesFrom(row, catalog);
     const at = listIndexOf(pieces, await linkedUnits(sql, row.id), catalog, equipmentId);
+    // `keep` (a move to another account, M5 part 3): its row, checks and photos go under this install's Removed first,
+    // as the visit's own Remove keeps them. Retire keeps them in its retired copy instead.
+    if (opts.keep) await keepRemoved(sql, row.id, equipmentId, at >= 0 ? pieces[at] : null);
     if (at >= 0) {
       await writeList(sql, row.id, pieces.filter((_, i) => i !== at));
       touched.push(row.id);
@@ -1140,7 +1156,11 @@ export async function syncInstallUnits(
   // Loads only: a list save (prune) matches and cleans up as before, so it never takes a live unit's visit data.
   const retired = isComplete(row) && !opts?.prune ? await retiredFromInstall(sql, installId, row.customer) : [];
   const liveKeys = new Set(account.map((a) => a.serial_key).filter((k): k is string => !!k));
-  const skip = pieces.map((p) => retired.length > 0 && retiredByEvidence(retired, p, liveKeys));
+  // Moved to another account since (M5 part 3: the same unit moves, no retired copy): on a completed install's load its
+  // row is set aside the same way, by its unit id or exact serial, so it isn't noted as held or matched by model.
+  const away = isComplete(row) && !opts?.prune ? await movedAway(sql, row.customer, pieces) : null;
+  const isAway = (p: Piece) => !!away && ((p.unitId != null && away.ids.has(Number(p.unitId))) || (!!serialKey(p.serial) && away.keys.has(serialKey(p.serial))));
+  const skip = pieces.map((p) => (retired.length > 0 && retiredByEvidence(retired, p, liveKeys)) || isAway(p));
   const byId = claimNamed(pieces, hits, [linkedRows, account], used, skip);
   pieces.forEach((piece, i) => {
     if (hits[i] || skip[i]) return;
@@ -2967,6 +2987,15 @@ export async function putBackInstallUnit(sql: Sql, removedId: number, actor: str
     const on = (await sql.query<{ customer: string }>("select customer from account_equipment where serial_key = $1 and id <> $2 order by id limit 1", [key, r.unit_id]))[0];
     if (on) throw new Error(`That serial is on ${on.customer} now. Take it off there first.`);
   }
+  // The same unit moved to another account since (M5 part 3): it goes back by moving it, not by Put back here.
+  const away = (
+    await sql.query<{ customer: string }>(
+      `select a.customer from account_equipment a, installs i
+        where a.id = $1 and i.id = $2 and lower(btrim(a.customer)) <> lower(btrim(i.customer))`,
+      [r.unit_id, r.install_id],
+    )
+  )[0];
+  if (away) throw new Error(`That machine moved to ${away.customer}. Move it back to this install's account first.`);
   const done = (await sql.query<{ install_id: number; unit_id: number; list_row: Piece }>(putBackInstallUnitSql(), [removedId, actor]))[0];
   if (!done) throw new Error("That machine is already on this install.");
   // Its row back on the list, as the last row, with its unit's id so the next save matches it.

@@ -569,18 +569,20 @@ export async function pullSerial(sql: Sql, userId: string, data: SerialPullInput
         const moved = await oneStep(
           sql,
           async (tx) => {
+            // Locked meanwhile: refused here too, with its owner's message.
+            await assertUnitUnlocked(tx, accountHit.id);
             const wrote = await writeInstallSerial(tx, installId, shown, data.machineIndex ?? null, { model: accountHit.catalogModel, powerVoltage: null });
-            if (wrote === "duplicate") return null;
+            if (wrote === "duplicate") return alreadyOnInstall(tx, installId, shown, accountHit.catalogModel);
             const { syncInstallUnits, takeUnitOffOpenInstalls } = await import("@/lib/ops/inspection-api");
             // Off the old account's open installs, as when it left by Remove.
-            await takeUnitOffOpenInstalls(tx, accountHit.id);
+            await takeUnitOffOpenInstalls(tx, accountHit.id, { keep: true });
             const [to] = await tx.query<{ customer: string }>(
               `update account_equipment a
                   set customer = i.customer,
                       customer_id = coalesce(${listedAccountSql("i.customer_id", "i.customer")}, katz_customer_id(i.customer)),
                       updated_at = now()
                  from installs i
-                where a.id = $1 and i.id = $2 and lower(btrim(a.customer)) = lower(btrim($3))
+                where a.id = $1 and i.id = $2 and lower(btrim(a.customer)) = lower(btrim($3)) and a.locked_at is null
                 returning a.customer`,
               [accountHit.id, installId, accountHit.customer],
             );
@@ -595,18 +597,62 @@ export async function pullSerial(sql: Sql, userId: string, data: SerialPullInput
                 where assigned_unit_id = $1`,
               [accountHit.id, to.customer, accountHit.customer],
             );
+            // The install's own blank unit for this machine (made when the install was opened), when there's just one:
+            // what was recorded on it (checks, photos, its place on the visit) goes onto the moved unit, so the sync
+            // drops the empty twin instead of keeping a blank one with the checks.
+            const blanks = await tx.query<{ id: number }>(
+              `select a.id from install_inspection_units u join account_equipment a on a.id = u.equipment_id
+                where u.install_id = $1 and a.id <> $2 and a.locked_at is null and a.created_by_install = $1
+                  and not katz_serial_counts(coalesce(nullif(a.serial_key, ''), katz_serial_key(a.serial)))
+                  and lower(btrim(coalesce(nullif(a.catalog_model, ''), a.equipment_name))) = lower(btrim($3::text))`,
+              [installId, accountHit.id, accountHit.catalogModel],
+            );
+            if (blanks.length === 1) {
+              const blank = blanks[0]!.id;
+              await tx.query("update install_inspection_items set equipment_id = $3 where install_id = $1 and equipment_id = $2", [installId, blank, accountHit.id]);
+              await tx.query("update install_inspection_photos set equipment_id = $3 where install_id = $1 and equipment_id = $2", [installId, blank, accountHit.id]);
+              await tx.query(
+                `update install_inspection_units set equipment_id = $3
+                  where install_id = $1 and equipment_id = $2
+                    and not exists (select 1 from install_inspection_units x where x.install_id = $1 and x.equipment_id = $3)`,
+                [installId, blank, accountHit.id],
+              );
+              // The blank twin, empty now, goes: only one this install made, and only when nothing else names it. Its
+              // machine, left with no record, is marked merged into the moved unit's (as the Installed step does).
+              const gone = await tx.query<{ machine_id: number | null }>(
+                `delete from account_equipment a
+                  where a.id = $1 and a.created_by_install = $2
+                    and not exists (select 1 from install_inspection_units x where x.equipment_id = a.id)
+                    and not exists (select 1 from ticket_units t where t.account_equipment_id = a.id)
+                    and not exists (select 1 from pm_runbook_unit_links l where l.account_equipment_id = a.id)
+                    and not exists (select 1 from machine_parts m where m.account_equipment_id = a.id)
+                    and not exists (select 1 from modules m where m.assigned_unit_id = a.id)
+                  returning a.machine_id`,
+                [blank, installId],
+              );
+              const twinMachine = gone[0]?.machine_id;
+              if (twinMachine != null)
+                await tx.query(
+                  `update machines set merged_into = (select machine_id from account_equipment where id = $2)
+                    where id = $1 and merged_into is null and not katz_machine_in_use($1, 'account_equipment', 0)
+                      and (select machine_id from account_equipment where id = $2) is distinct from $1`,
+                  [twinMachine, accountHit.id],
+                );
+            }
             // The install's list onto its account: the unit, already there with the serial, joins the install's visit.
             await syncInstallUnits(tx, installId);
-            const { fillInstallDatesFor } = await import("@/lib/ops/install-date-fill");
-            await fillInstallDatesFor(tx, installId, actor);
-            const { logOnAccount, unitWord } = await import("@/lib/ops/account-equip-import");
-            await logOnAccount(tx, accountHit.customer, accountHit.id, actor, `Moved to ${to.customer} with install #${installId}: ${unitWord(shown)}`);
             await logActivity(tx, context.userId, "install", installId, "moved-serial", `${note} · ${accountHit.catalogModel} · SN ${shown}`);
             return to.customer;
           },
           { actor, action: "move" },
         );
-        if (moved == null) return alreadyOnInstall(sql, installId, shown, accountHit.catalogModel);
+        // Already on another row of this install: nothing moved, and that answer is the result.
+        if (typeof moved !== "string") return moved;
+        // After the step: each swallows its own errors, which inside a transaction would hide the real one.
+        const { fillInstallDatesFor } = await import("@/lib/ops/install-date-fill");
+        await fillInstallDatesFor(sql, installId, actor);
+        const { logOnAccount, unitWord } = await import("@/lib/ops/account-equip-import");
+        await logOnAccount(sql, accountHit.customer, accountHit.id, actor, `Moved to ${moved} with install #${installId}: ${unitWord(shown)}`);
         const notice = `Serial ${shown} moved from ${accountHit.customer} to this install · ${accountHit.catalogModel}`;
         await setInstallNotice(sql, data.installId, notice);
         return {

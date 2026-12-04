@@ -1,7 +1,6 @@
 // An install can take a serial from another account (Grok for Chuy, 11/17: WO-1120's Bunn came from an account that
-// was repossessed). The serial box on an install asks first. On Move, the unit leaves the old account the way its own
-// Remove takes it off (kept on that account's Retired list, with its history, and Put back works) and the serial goes
-// onto the install. A retired unit holds no serial, and a stored "not moved" notice stops showing once the old
+// was repossessed). The serial box on an install asks first. On Move (M5 part 3, 12/4), the same unit moves to the
+// install's account in one step, with its history, and the serial goes onto the install. A retired unit holds no serial, and a stored "not moved" notice stops showing once the old
 // account no longer has the serial. Tickets and the warehouse Reuse prompt are unchanged. Made-up names throughout.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";

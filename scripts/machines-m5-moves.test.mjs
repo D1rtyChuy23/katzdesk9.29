@@ -99,3 +99,64 @@ test("an open install on the old account drops it; an Installed one keeps it in 
     await close();
   }
 });
+
+test("fix: the old account's open install keeps the unit's row and checks under its Removed", async () => {
+  const { sql, q, close } = await db();
+  try {
+    const u = await unitOn(q, OTHER, "ZZ-MV-5");
+    const open = Number((await q("insert into installs (customer, equipment, serial) values ($1, $2, 'ZZ-MV-5') returning id", [OTHER, MODEL]))[0].id);
+    await syncInstallUnits(sql, open);
+    await q("insert into install_inspection_items (install_id, equipment_id, category, status, notes) values ($1, $2, 'Power', 'Passed', 'ok')", [open, u.id]);
+    await move(sql, "ZZ-MV-5", await installFor(q, CAFE));
+    const [kept] = await q("select unit_id, list_row, links from install_units_removed where install_id = $1", [open]);
+    assert.equal(Number(kept.unit_id), Number(u.id));
+    assert.match(JSON.stringify(kept.list_row), /ZZ-MV-5/);
+    assert.equal(kept.links.items.length, 1);
+    assert.equal(kept.links.items[0].status, "Passed");
+    // Put back there is refused while the unit is on the other account.
+    const P2 = await import("../src/lib/ops/inspection-api.ts");
+    const [{ id: removedId }] = await q("select id from install_units_removed where install_id = $1", [open]);
+    await assert.rejects(() => P2.putBackInstallUnit(sql, Number(removedId), "boss.zz"), new RegExp(`moved to ${CAFE}`));
+  } finally {
+    await close();
+  }
+});
+
+test("fix: opening the old account's Installed install after the move leaves it alone", async () => {
+  const { sql, q, close } = await db();
+  try {
+    const u = await unitOn(q, OTHER, "ZZ-MV-6");
+    const twin = await unitOn(q, OTHER, null);
+    const done = Number((await q("insert into installs (customer, equipment, serial, complete, equip_status) values ($1, $2, 'ZZ-MV-6', true, 'Installed') returning id", [OTHER, MODEL]))[0].id);
+    await q("insert into install_inspection_units (install_id, equipment_id) values ($1, $2)", [done, u.id]);
+    await move(sql, "ZZ-MV-6", await installFor(q, CAFE));
+    await syncInstallUnits(sql, done);
+    const [row] = await q("select serial_notice from installs where id = $1", [done]);
+    assert.equal(row.serial_notice ?? null, null, "no 'already on' notice");
+    const links = (await q("select equipment_id from install_inspection_units where install_id = $1 order by equipment_id", [done])).map((r) => Number(r.equipment_id));
+    assert.deepEqual(links, [Number(u.id)], "the other unit of that model isn't pulled onto it");
+    assert.ok(!links.includes(Number(twin.id)));
+  } finally {
+    await close();
+  }
+});
+
+test("fix: checks recorded on the new install's blank unit move onto the moved unit, with no blank twin left", async () => {
+  const { sql, q, close } = await db();
+  try {
+    const u = await unitOn(q, OTHER, "ZZ-MV-7");
+    const id = await installFor(q, CAFE);
+    await syncInstallUnits(sql, id);
+    const [blank] = await q("select id from account_equipment where customer = $1", [CAFE]);
+    await q("insert into install_inspection_items (install_id, equipment_id, category, status, notes) values ($1, $2, 'Power', 'Passed', 'ok')", [id, blank.id]);
+    await move(sql, "ZZ-MV-7", id);
+    await syncInstallUnits(sql, id, { prune: true });
+    assert.deepEqual((await q("select id from account_equipment where customer = $1", [CAFE])).map((r) => Number(r.id)), [Number(u.id)]);
+    assert.deepEqual((await q("select equipment_id from install_inspection_items where install_id = $1", [id])).map((r) => Number(r.equipment_id)), [Number(u.id)]);
+    // The twin's machine, left with no record, is marked merged into the moved unit's.
+    const [{ merged }] = await q("select count(*)::int as merged from machines where merged_into = $1", [u.machine_id]);
+    assert.equal(merged, 1);
+  } finally {
+    await close();
+  }
+});
