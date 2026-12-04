@@ -182,3 +182,48 @@ export async function unitsOffOnReturn(sql: Sql, rec: ReturningRecord): Promise<
   return rows.map((r) => ({ unitId: Number(r.id), customer: r.customer, serial: r.serial }));
 }
 
+
+/** A warehouse record in stock, as M4's status rule reads it (0153's in_stock): on a rack or a stock place, not sold to anyone. */
+export const IN_STOCK = (a: string) =>
+  `${a}.status in ('ready', 'deployed') and coalesce(btrim(${a}.sold_to), '') = '' and coalesce(${a}.site, '') not in ('field', 'sold', 'account', 'removed')`;
+
+export type StaleReason = "returned after it was placed" | "no Return on record" | "its unit was added after it came back";
+
+/**
+ * Machines on a rack whose unit is still listed on an account (Link Check's "on an account and also in the warehouse"),
+ * each with why: returned to the barn after every unit on it was put on its account (Return before #244 left the unit:
+ * "Take them off" handles these), or not (a person checks: the account may be right and the rack record stale).
+ */
+export async function staleOnAccountRows(
+  sql: Pick<Sql, "query">,
+): Promise<{ machineId: number; assetId: number; serial: string | null; customer: string; returnedAt: string | null; reason: StaleReason }[]> {
+  const rows = await sql.query<{ machine_id: number; asset_id: number; serial: string | null; customer: string; returned_day: string | null; after: boolean | null }>(
+    `with rec as (
+       select distinct on (a.machine_id) a.machine_id, a.id as asset_id, nullif(btrim(a.serial), '') as serial
+         from assets a
+        where a.machine_id is not null and ${IN_STOCK("a")}
+          and exists (select 1 from account_equipment e where e.machine_id = a.machine_id)
+        order by a.machine_id, a.id desc
+     ),
+     t as (
+       select rec.*,
+              (select e.customer from account_equipment e where e.machine_id = rec.machine_id order by e.id limit 1) as customer,
+              (select max(c.created_at) from activity c where c.entity_type = 'asset' and c.entity_id = rec.asset_id and c.action = 'returned') as returned_at,
+              (select max(e.created_at) from account_equipment e where e.machine_id = rec.machine_id) as unit_at
+         from rec
+     )
+     select machine_id, asset_id, serial, customer,
+            to_char(returned_at at time zone 'America/Chicago', 'YYYY-MM-DD') as returned_day,
+            returned_at > unit_at as after
+       from t
+      order by machine_id`,
+  );
+  return rows.map((r) => ({
+    machineId: Number(r.machine_id),
+    assetId: Number(r.asset_id),
+    serial: r.serial,
+    customer: r.customer,
+    returnedAt: r.returned_day,
+    reason: r.returned_day == null ? "no Return on record" : r.after ? "returned after it was placed" : "its unit was added after it came back",
+  }));
+}
