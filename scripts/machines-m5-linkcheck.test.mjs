@@ -59,3 +59,42 @@ test("Link Check says none when no record is pulled for an Installed install", a
     await close();
   }
 });
+
+test("Place them: an admin places every record that can be placed, and the rest stay listed with their reason", async () => {
+  const { sql, q, close } = await machinesDb();
+  try {
+    const old = await pulledThenInstalled(sql, q, "ZZ-PT-1");
+    const old2 = await pulledThenInstalled(sql, q, "ZZ-PT-2");
+    const locked = await pulledThenInstalled(sql, q, "ZZ-PT-3");
+    await q("update assets set locked_by = 'boss.zz' where id = $1", [locked.assetId]);
+    // A pending install's pulled record isn't touched.
+    const [p] = await q("insert into assets (kind, model, serial, qty, site, pallet, level, line_no, status) values ('equip', $1, 'ZZ-PT-4', 1, 'barn-back', 'A', 1, 1, 'ready') returning id", [MODEL]);
+    const [{ id: pending }] = await q("insert into installs (customer, equipment) values ($1, $2) returning id", [CAFE, MODEL]);
+    await api.assignAssetToInstallFor(sql, { assetId: p.id, installId: Number(pending) }, { userId: "u_tech" });
+
+    const out = await LC.placePulledForInstalledFor(sql, "u_boss");
+    assert.deepEqual(out, { placed: 2, kept: 1, failed: [] });
+    for (const rec of [old, old2]) {
+      const [a] = await q("select status, site, sold_to, machine_id from assets where id = $1", [rec.assetId]);
+      assert.deepEqual([a.status, a.site, a.sold_to], ["at-account", "account", CAFE]);
+      const kinds = (await q("select kind from machine_events where machine_id = $1 order by id", [a.machine_id])).map((r) => r.kind);
+      assert.equal(kinds.at(-1), "placed");
+    }
+    assert.equal((await q("select status from assets where id = $1", [p.id]))[0].status, "assigned", "a pending install's record stays pulled");
+    const r = (await LC.linkCheckFor(sql, "u_boss")).machines.pulledInstalled;
+    assert.deepEqual(r.map((g) => [g.reason, g.count]), [["locked", 1]]);
+    // Run again: nothing left to place.
+    assert.deepEqual(await LC.placePulledForInstalledFor(sql, "u_boss"), { placed: 0, kept: 1, failed: [] });
+  } finally {
+    await close();
+  }
+});
+
+test("Place them is for admins", async () => {
+  const { sql, close } = await machinesDb();
+  try {
+    await assert.rejects(() => LC.placePulledForInstalledFor(sql, "u_tech"), (e) => e.message === LC.LINK_CHECK_ADMIN_ONLY);
+  } finally {
+    await close();
+  }
+});
