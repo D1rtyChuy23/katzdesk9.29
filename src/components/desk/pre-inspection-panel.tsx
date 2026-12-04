@@ -45,6 +45,13 @@ import {
   type CoreHoleAnswer,
   type InspectionOverall,
 } from "@/lib/ops/pre-inspection";
+import {
+  applyPreinspectTemplate,
+  deletePreinspectTemplate,
+  listPreinspectTemplates,
+  previewPreinspectTemplate,
+  savePreinspectTemplate,
+} from "@/lib/ops/preinspect-templates";
 import { coreHoleForModels } from "@/lib/ops/spec-library";
 import { CORE_HOLE_NOTE } from "@/lib/ops/spec-copy";
 import { listReps } from "@/lib/ops/reps";
@@ -277,6 +284,7 @@ function MachineList({
       <p className="px-4 pt-1 text-xs text-muted-foreground">
         Pick the unit you are standing in front of. The others stay untouched.
       </p>
+      <TemplateActions view={view} onSaved={onSaved} />
       {offList ? (
         <p className="mx-4 mt-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" data-testid="off-list-note">
           {offList === 1 ? "1 machine here is" : `${offList} machines here are`} not on the install's equipment list. Add each one there, or
@@ -406,6 +414,199 @@ function MachineList({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** Save this card as a house template, or fill empty checks from one. Any install can use the list. */
+function TemplateActions({ view, onSaved }: { view: InspectionView; onSaved: (v: InspectionView) => void }) {
+  const qc = useQueryClient();
+  const [saving, setSaving] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [name, setName] = useState("");
+  const [templateId, setTemplateId] = useState<number | null>(null);
+  const list = useQuery({
+    queryKey: ["preinspect-templates"],
+    queryFn: () => listPreinspectTemplates(),
+    enabled: applying,
+  });
+  const preview = useQuery({
+    queryKey: ["preinspect-template-preview", view.installId, templateId],
+    queryFn: () => previewPreinspectTemplate({ data: { installId: view.installId, templateId: templateId! } }),
+    enabled: applying && templateId != null,
+  });
+  const save = useMutation({
+    mutationFn: () => savePreinspectTemplate({ data: { installId: view.installId, name } }),
+    onSuccess: (saved) => {
+      toast.success(`Saved “${saved.name}”`);
+      setSaving(false);
+      setName("");
+      void qc.invalidateQueries({ queryKey: ["preinspect-templates"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not save the template"),
+  });
+  const apply = useMutation({
+    mutationFn: (id: number) => applyPreinspectTemplate({ data: { installId: view.installId, templateId: id } }),
+    onSuccess: (next) => {
+      toast.success("Template applied");
+      setApplying(false);
+      setTemplateId(null);
+      onSaved(next);
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not apply the template"),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => deletePreinspectTemplate({ data: { id } }),
+    onSuccess: () => {
+      toast.success("Template deleted");
+      setTemplateId(null);
+      void qc.invalidateQueries({ queryKey: ["preinspect-templates"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not delete the template"),
+  });
+  const picked = list.data?.find((row) => row.id === templateId) ?? null;
+  const plan = preview.data;
+
+  return (
+    <>
+      <div className="flex flex-wrap gap-2 px-4 pt-3" data-testid="preinspect-templates">
+        <Button type="button" size="sm" variant="outline" onClick={() => setSaving(true)} data-testid="save-preinspect-template">
+          Save as template
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => setApplying(true)} data-testid="apply-preinspect-template">
+          Apply template
+        </Button>
+      </div>
+      <Dialog open={saving} onOpenChange={(o) => !o && !save.isPending && setSaving(false)}>
+        <DialogContent className="max-w-md" data-testid="save-template-dialog">
+          <DialogTitle>Save as template</DialogTitle>
+          <DialogDescription>
+            Saves this card’s photos, Pass, Fail or N/A, the hole-cored answer, and New or Existing. Any install can use it later.
+          </DialogDescription>
+          <form
+            className="mt-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!save.isPending) save.mutate();
+            }}
+          >
+            <Label htmlFor={`template-name-${view.installId}`}>Name</Label>
+            <Input
+              id={`template-name-${view.installId}`}
+              className="mt-1"
+              value={name}
+              maxLength={80}
+              autoFocus
+              placeholder="Hilton Garden Inn — brewers"
+              onChange={(e) => setName(e.target.value)}
+              data-testid="template-name"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <Button type="button" variant="outline" disabled={save.isPending} onClick={() => setSaving(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={save.isPending || !name.trim()} data-testid="template-name-save">
+                {save.isPending ? "Saving…" : "Save template"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={applying}
+        onOpenChange={(o) => {
+          if (o || apply.isPending) return;
+          setApplying(false);
+          setTemplateId(null);
+        }}
+      >
+        <DialogContent className="max-w-md" data-testid="apply-template-dialog">
+          <DialogTitle>Apply template</DialogTitle>
+          <DialogDescription>
+            Fills empty checks only. A check that already has a photo or a Pass, Fail or N/A is left as it is.
+          </DialogDescription>
+          {list.isLoading ? <p className="mt-3 text-sm text-muted-foreground">Loading templates…</p> : null}
+          {list.isError ? (
+            <p className="mt-3 text-sm text-destructive">{list.error instanceof Error ? list.error.message : "Could not load templates."}</p>
+          ) : null}
+          {list.data && !list.data.length ? (
+            <p className="mt-3 text-sm text-muted-foreground">No templates yet. Open a card and use Save as template.</p>
+          ) : null}
+          {list.data?.length ? (
+            <div className="mt-3">
+              <Label htmlFor={`template-pick-${view.installId}`}>Template</Label>
+              <SelectField
+                id={`template-pick-${view.installId}`}
+                className="mt-1"
+                allowEmpty
+                emptyLabel="Choose"
+                value={templateId == null ? "" : String(templateId)}
+                onChange={(e) => setTemplateId(e.target.value ? Number(e.target.value) : null)}
+                data-testid="template-pick"
+              >
+                {list.data.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.name}
+                  </option>
+                ))}
+              </SelectField>
+              {picked ? (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {picked.models.length ? picked.models.join(" · ") : "No machines saved"}
+                  {picked.createdBy ? ` · saved by ${picked.createdBy}` : ""}
+                </p>
+              ) : null}
+              {picked?.canDelete ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="mt-2"
+                  disabled={remove.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Delete the template “${picked.name}”? Cards that already used it are not changed.`)) remove.mutate(picked.id);
+                  }}
+                  data-testid="template-delete"
+                >
+                  Delete template
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {preview.isLoading ? <p className="mt-3 text-sm text-muted-foreground">Checking what would be copied…</p> : null}
+          {preview.isError ? (
+            <p className="mt-3 text-sm text-destructive">{preview.error instanceof Error ? preview.error.message : "Could not preview the template."}</p>
+          ) : null}
+          {plan ? (
+            <div className="mt-3 max-h-64 space-y-2 overflow-y-auto" data-testid="template-plan">
+              {plan.warnings.map((warning) => (
+                <p key={warning} className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm font-medium" data-testid="preinspect-apply-warning">
+                  {warning}
+                </p>
+              ))}
+              {plan.lines.map((line, i) => (
+                <p key={`${i}-${line}`} className="text-sm" data-testid="preinspect-apply-line">
+                  {line}
+                </p>
+              ))}
+              {plan.empty ? <p className="text-sm text-muted-foreground">Nothing to copy onto this card.</p> : null}
+            </div>
+          ) : null}
+          <div className="mt-4 flex justify-end gap-2">
+            <Button type="button" variant="outline" disabled={apply.isPending} onClick={() => { setApplying(false); setTemplateId(null); }}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={apply.isPending || !plan || plan.empty}
+              onClick={() => templateId != null && apply.mutate(templateId)}
+              data-testid="template-apply-confirm"
+            >
+              {apply.isPending ? "Applying…" : "Apply template"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

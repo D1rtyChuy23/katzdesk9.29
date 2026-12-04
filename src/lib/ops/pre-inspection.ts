@@ -358,3 +358,249 @@ export function inspectorChoices(
   if (hit) return { options, value: hit.value };
   return { options: [{ value: cur, label: cur }, ...options], value: cur };
 }
+
+/**
+ * House pre-inspection templates (Chuy, 12/4). Pair a saved card onto another card by model, in list order.
+ * Pure: the screen's confirm and node --test both use this. The server writes only what a plan names.
+ */
+
+/** Shown on Apply whenever a check is set to Pass, a machine is marked Existing, or the site would become Passed. */
+export const TEMPLATE_PASS_WARNING = "This sets checks to Pass and may mark the site Passed.";
+/** Shown when Apply marks a machine Existing. That mode counts as passed and hides the checks. */
+export const TEMPLATE_EXISTING_WARNING =
+  "Existing or replacing equipment counts as passed. Those checks are not copied, and nothing is re-shot.";
+
+/** One machine stored on a template, in the order it sat on the source card. */
+export type TemplateSlot = {
+  model: string;
+  visitKind: VisitKind | string | null;
+  coreNeeded: CoreHoleAnswer | string | null;
+  note: string | null;
+  checks: { category: string; status: string; notes: string | null; photoCount: number }[];
+};
+
+/** One machine on the card a template would be applied to. `categories` are the checks that model uses. */
+export type TemplateTarget = {
+  equipmentId: number;
+  model: string;
+  name: string;
+  categories: readonly string[];
+  visitKind: VisitKind | string | null;
+  coreNeeded: CoreHoleAnswer | string | null;
+  note: string | null;
+  checks: { category: string; status: string; photoCount: number }[];
+};
+
+export type PlannedCheck = {
+  category: string;
+  status: string;
+  notes: string | null;
+  photoCount: number;
+};
+
+/** What Apply writes on one machine. A null field is left as it is. */
+export type PlannedWrite = {
+  equipmentId: number;
+  name: string;
+  setVisitKind: "new" | "existing" | null;
+  setNote: string | null;
+  setCoreNeeded: CoreHoleAnswer | null;
+  checks: PlannedCheck[];
+};
+
+export type TemplateApplyPlan = {
+  writes: PlannedWrite[];
+  leftAlone: { equipmentId: number; name: string; reason: string }[];
+  /** Template machines that had no machine of that model left on the card. */
+  unusedModels: string[];
+  warnings: string[];
+  /** The site rollup would be Passed after this apply. */
+  siteWouldPass: boolean;
+  /** The site is not Passed now, and this apply would make it Passed. */
+  siteBecomesPassed: boolean;
+  /** No machine would change. */
+  empty: boolean;
+};
+
+/** Same model, ignoring case and extra spaces. A blank model matches nothing. */
+export function templateModelKey(model: string | null | undefined): string {
+  return normalizeName(model);
+}
+
+/** `replace` is existing. A blank choice is new: the caller already turned an install date into existing. */
+function asKind(kind: VisitKind | string | null | undefined): VisitKind {
+  return unitKind(typeof kind === "string" ? kind : null, false);
+}
+
+function openCheck(status: string | null | undefined, photoCount: number): boolean {
+  return (isInspectionItemStatus(status) ? status : "Not inspected") === "Not inspected" && photoCount < 1;
+}
+
+function targetHasChecks(target: TemplateTarget): boolean {
+  const used = new Set<string>([...target.categories, CORE_HOLE_CATEGORY]);
+  return target.checks.some((c) => used.has(c.category) && !openCheck(c.status, c.photoCount));
+}
+
+function slotHasAnything(slot: TemplateSlot): boolean {
+  if (isPreInspected(asKind(slot.visitKind))) return true;
+  if (isCoreHoleAnswer(slot.coreNeeded)) return true;
+  if ((slot.note ?? "").trim()) return true;
+  return slot.checks.some((c) => (isInspectionItemStatus(c.status) && c.status !== "Not inspected") || c.photoCount > 0);
+}
+
+/**
+ * Pair template machines to the card. Same model, in list order: the first Fetco on the template goes to the
+ * first Fetco on the card. A model the card does not have is unused. A machine with no template model is left alone.
+ */
+export function pairTemplateMachines<S extends { model: string }, T extends { model: string }>(
+  slots: readonly S[],
+  targets: readonly T[],
+): { pairs: { slot: S; target: T }[]; unusedSlots: S[]; unmatchedTargets: T[] } {
+  const queues = new Map<string, S[]>();
+  const unusedSlots: S[] = [];
+  for (const slot of slots) {
+    const key = templateModelKey(slot.model);
+    if (!key) {
+      unusedSlots.push(slot);
+      continue;
+    }
+    queues.set(key, [...(queues.get(key) ?? []), slot]);
+  }
+  const pairs: { slot: S; target: T }[] = [];
+  const unmatchedTargets: T[] = [];
+  for (const target of targets) {
+    const queue = queues.get(templateModelKey(target.model));
+    const slot = queue?.shift();
+    if (!slot) unmatchedTargets.push(target);
+    else pairs.push({ slot, target });
+  }
+  for (const rest of queues.values()) unusedSlots.push(...rest);
+  return { pairs, unusedSlots, unmatchedTargets };
+}
+
+function rollInput(target: TemplateTarget, write: PlannedWrite | null) {
+  const kind = write?.setVisitKind ?? asKind(target.visitKind);
+  const coreNeeded = write?.setCoreNeeded ?? (isCoreHoleAnswer(target.coreNeeded) ? target.coreNeeded : null);
+  const status = new Map<string, string>();
+  for (const check of target.checks) status.set(check.category, isInspectionItemStatus(check.status) ? check.status : "Not inspected");
+  for (const check of write?.checks ?? []) status.set(check.category, check.status);
+  return {
+    items: [...status.entries()].map(([category, st]) => ({ category, status: st })),
+    photoCount: 0,
+    coreNeeded,
+    preInspected: isPreInspected(kind),
+    categories: target.categories,
+  };
+}
+
+/**
+ * What Apply may write. Empty checks only: a check that already has a photo or a Pass/Fail/N/A is left alone.
+ * Existing mode is copied only onto a machine that has no checks yet, and it does not copy those checks.
+ * Pass or Fail is copied only when the template check has a photo. N/A needs none.
+ */
+export function planTemplateApply(slots: readonly TemplateSlot[], targets: readonly TemplateTarget[]): TemplateApplyPlan {
+  const { pairs, unusedSlots, unmatchedTargets } = pairTemplateMachines(slots, targets);
+  const writes: PlannedWrite[] = [];
+  const leftAlone: TemplateApplyPlan["leftAlone"] = unmatchedTargets.map((target) => ({
+    equipmentId: target.equipmentId,
+    name: target.name,
+    reason: "no matching model on the template",
+  }));
+
+  for (const { slot, target } of pairs) {
+    const write: PlannedWrite = {
+      equipmentId: target.equipmentId,
+      name: target.name,
+      setVisitKind: null,
+      setNote: null,
+      setCoreNeeded: null,
+      checks: [],
+    };
+    const note = (slot.note ?? "").trim();
+    if (note && !(target.note ?? "").trim()) write.setNote = note;
+
+    const slotKind = asKind(slot.visitKind);
+    const targetKind = asKind(target.visitKind);
+    if (isPreInspected(slotKind)) {
+      // Existing passes the machine and hides the checks, so it is not applied over a check that already has a photo
+      // or a status. A machine that is already Existing stays that way.
+      if (!targetHasChecks(target) && !isPreInspected(targetKind)) write.setVisitKind = "existing";
+    } else {
+      const core = isCoreHoleAnswer(target.coreNeeded) ? target.coreNeeded : null;
+      const slotCore = isCoreHoleAnswer(slot.coreNeeded) ? slot.coreNeeded : null;
+      const effectiveCore = core ?? slotCore;
+      if (core == null && slotCore) write.setCoreNeeded = slotCore;
+
+      const order = [...target.categories];
+      if (effectiveCore === "yes") order.push(CORE_HOLE_CATEGORY);
+      for (const category of order) {
+        if (!isSavableCategory(category)) continue;
+        const check = slot.checks.find((c) => c.category === category);
+        if (!check) continue;
+        const status = isInspectionItemStatus(check.status) ? check.status : "Not inspected";
+        const photos = Math.max(0, Number(check.photoCount) || 0);
+        if (status === "Not inspected" && photos < 1) continue;
+        if ((status === "Pass" || status === "Fail") && photos < 1) continue;
+        if (category === "space" && status === "Pass" && !isCoreHoleAnswer(effectiveCore)) continue;
+        const current = target.checks.find((c) => c.category === category);
+        if (current && !openCheck(current.status, current.photoCount)) continue;
+        write.checks.push({ category, status, notes: (check.notes ?? "").trim() || null, photoCount: photos });
+      }
+      // A machine the account already calls existing becomes New Install only when checks or the hole answer are
+      // copied, so those checks count. An empty slot does not take a machine off Existing.
+      if (targetKind !== "new" && (write.checks.length > 0 || write.setCoreNeeded != null)) write.setVisitKind = "new";
+    }
+
+    const changed = write.setVisitKind != null || write.setNote != null || write.setCoreNeeded != null || write.checks.length > 0;
+    if (!changed) {
+      let reason = "already filled";
+      if (!slotHasAnything(slot)) reason = "nothing saved on the template for this machine";
+      else if (isPreInspected(slotKind) && targetHasChecks(target)) reason = "already has checks, so Existing was not applied";
+      else if (isPreInspected(slotKind) && isPreInspected(targetKind)) reason = "already existing equipment";
+      leftAlone.push({ equipmentId: target.equipmentId, name: target.name, reason });
+      continue;
+    }
+    writes.push(write);
+  }
+
+  const writeById = new Map(writes.map((w) => [w.equipmentId, w]));
+  const before = rollupSite(targets.map((t) => rollInput(t, null)), null);
+  const after = rollupSite(targets.map((t) => rollInput(t, writeById.get(t.equipmentId) ?? null)), null);
+  const setsPass = writes.some((w) => w.setVisitKind === "existing" || w.checks.some((c) => c.status === "Pass"));
+  const siteBecomesPassed = before.overall !== "Passed" && after.overall === "Passed";
+  const warnings: string[] = [];
+  if (setsPass || siteBecomesPassed) warnings.push(TEMPLATE_PASS_WARNING);
+  if (writes.some((w) => w.setVisitKind === "existing")) warnings.push(TEMPLATE_EXISTING_WARNING);
+
+  return {
+    writes,
+    leftAlone,
+    unusedModels: unusedSlots.map((s) => s.model.trim() || "Untitled model"),
+    warnings,
+    siteWouldPass: after.overall === "Passed",
+    siteBecomesPassed,
+    empty: writes.length === 0,
+  };
+}
+
+/** The confirm lines under the warnings: one per machine that changes, then what was not used. */
+export function describeTemplatePlan(plan: TemplateApplyPlan): string[] {
+  const lines: string[] = [];
+  for (const write of plan.writes) {
+    const bits: string[] = [];
+    if (write.setVisitKind === "existing") bits.push("marked Existing equipment (counts as passed)");
+    if (write.setVisitKind === "new") bits.push("marked New Install");
+    for (const check of write.checks) {
+      const label = categoryLabel(check.category);
+      const photos = check.photoCount > 0 ? ` (${check.photoCount} photo${check.photoCount === 1 ? "" : "s"})` : "";
+      bits.push(check.status === "Not inspected" ? `${label} photos copied${photos}` : `${label} set to ${check.status}${photos}`);
+    }
+    if (write.setCoreNeeded === "yes") bits.push("hole cored: Yes");
+    if (write.setCoreNeeded === "no") bits.push("hole cored: No");
+    if (write.setNote) bits.push("note copied");
+    lines.push(`${write.name}: ${bits.join("; ")}`);
+  }
+  for (const model of plan.unusedModels) lines.push(`Template also has a ${model} this card does not.`);
+  for (const row of plan.leftAlone) lines.push(`${row.name} left alone — ${row.reason}.`);
+  return lines;
+}
