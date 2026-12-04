@@ -2746,6 +2746,8 @@ export async function unassignAssetFromInstallFor(sql: any, data: { assetId: num
 	const asset = (await sql`select * from assets where id = ${data.assetId}`)[0];
 	if (!asset) throw new Error("Asset not found");
 	if (asset.install_id !== data.installId) throw new Error("That unit is not on this install");
+	// Placed when the install was marked Installed (M5): it's at the account, not pulled, so Remove doesn't send it to a rack.
+	if (asset.status === "at-account") throw new Error(`That unit is at the account${asset.sold_to ? ` (${asset.sold_to})` : ""} now, not pulled. To bring it back, use Return to barn in its own window.`);
 	await assertUnlocked(sql, asset, { release: true });
 	const unit = { model: String(asset.model ?? ""), serial: asset.serial ?? null };
 	const dealId = await stampWarehouseSerial(sql, "installs", data.installId, unit, "clear", false);

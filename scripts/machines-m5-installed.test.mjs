@@ -173,3 +173,28 @@ test("fix: a person's lock still keeps the record pulled", async () => {
     await close();
   }
 });
+
+test("fix: a placed record can't be Removed from its install back to a rack", async () => {
+  const { sql, q, close } = await machinesDb();
+  try {
+    const a = await asset(q, "ZZ-NOREM-1");
+    const id = await pulledFor(sql, q, a);
+    await oneStep(sql, (tx) => installedStep(tx, id, INSTALLED, "u_boss"));
+    await assert.rejects(() => api.unassignAssetFromInstallFor(sql, { assetId: a.id, installId: id }, { userId: "u_boss" }), /at the account/);
+    assert.deepEqual(await record(q, a.id), { status: "at-account", site: "account", sold_to: CAFE, install_id: id, locked_by: null });
+  } finally {
+    await close();
+  }
+});
+
+test("a record still pulled can be Removed, as before", async () => {
+  const { sql, q, close } = await machinesDb();
+  try {
+    const a = await asset(q, "ZZ-NOREM-2");
+    const id = await pulledFor(sql, q, a);
+    await api.unassignAssetFromInstallFor(sql, { assetId: a.id, installId: id }, { userId: "u_boss" });
+    assert.equal((await record(q, a.id)).status, "ready");
+  } finally {
+    await close();
+  }
+});
