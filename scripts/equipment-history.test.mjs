@@ -134,7 +134,7 @@ test("an install's history shows its list changes and the units added to and tak
   }
 });
 
-test("a serial moved from another account onto an install keeps its Part #, Ownership, Install date, Condition, Electrical and Model", async () => {
+test("a serial moved from another account onto an install is the same unit: its Part #, Ownership, Install date, Condition, Electrical and Model stay", async () => {
   const { pg, sql, history } = await fresh();
   try {
     const P = await import("../src/lib/ops/serial-pull.ts");
@@ -155,9 +155,9 @@ test("a serial moved from another account onto an install keeps its Part #, Owne
       { ...on[0], id: undefined },
       { id: undefined, catalog_model: MODEL, part_number: "ITCB-DV-01", ownership: "Loaned", install_date: "2024-06-01", condition: "Good", electrical: "120V" },
     );
-    // The old unit's history ends in the move; the new one's shows the details carried over as a move.
-    assert.equal((await history(from)).at(-1).action, "move");
-    assert.ok((await history(on[0].id)).some((r) => r.action === "move" && r.field === "part_number" && r.new_value === "ITCB-DV-01"));
+    // M5 part 3 (12/4): the same unit moved, so its history goes on, with the move from one account to the other.
+    assert.equal(on[0].id, from);
+    assert.ok((await history(from)).some((r) => r.action === "move" && r.field === "customer" && r.old_value === TWO && r.new_value === LOPEZ));
   } finally {
     await pg.close();
   }

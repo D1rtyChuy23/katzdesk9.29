@@ -25,7 +25,9 @@ async function fresh() {
   const pg = new PGlite();
   const dir = new URL("../migrations/", import.meta.url);
   for (const name of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) await pg.exec(readFileSync(new URL(name, dir), "utf8"));
-  const sql = { query: async (text, params) => (await pg.query(text, params)).rows };
+  // The app's own PGlite client (M5 part 3): a move is one step, and only a client with transactions keeps it one.
+  const { pgliteSql } = await import("../src/lib/db.ts");
+  const sql = pgliteSql(pg);
   await P.ensureSerialNotice(sql);
   await pg.query("insert into directory_equipment (name) values ($1)", [MODEL]);
   await pg.query("insert into directory_customers (name) values ($1), ($2)", [OLD, NEW]);
@@ -75,7 +77,7 @@ test("a serial on another account's machines asks to move it, and writes nothing
   }
 });
 
-test("Move takes the unit off the old account as Remove does, puts the serial on the install, and notes it on both", async () => {
+test("Move moves the same unit to the install's account in one step, puts the serial on the install, and notes it on both", async () => {
   const { pg, sql, unit, install, units, installRow, pull } = await fresh();
   try {
     const uid = await unit(OLD, "ZZITCB167321");
@@ -84,15 +86,14 @@ test("Move takes the unit off the old account as Remove does, puts the serial on
     const moved = await pull({ serial: "ZZITCB167321", installId: id, machineIndex: 0, moveFrom: OLD.toUpperCase() });
     assert.equal(moved.needsConfirm, false);
     assert.equal(moved.notice, `Serial ZZITCB167321 moved from ${OLD} to this install · ${MODEL}`);
-    // Off the old account, and only that unit.
+    // Off the old account, and only that unit; not on its Retired list (M5 part 3, 12/4: it moved, it wasn't retired).
     assert.deepEqual(await units(OLD), ["ZZITCB999000"]);
-    // On its Retired list, with the move noted, and nothing deleted outright.
-    const retired = await listRetiredUnits(sql, OLD);
-    assert.equal(retired.length, 1);
-    assert.equal(retired[0].unitId, uid);
-    assert.equal(retired[0].retiredName, "sam.zz");
-    assert.match(retired[0].movedNote, new RegExp(`^Moved from ${OLD} to install WO-1120 by sam\\.zz \\d{1,2}/\\d{1,2}/\\d{4}$`));
-    // On the install: the serial on the row, the notice, and the same note in its history.
+    assert.deepEqual(await listRetiredUnits(sql, OLD), []);
+    assert.equal((await pg.query("select count(*)::int as n from account_equipment_retired")).rows[0].n, 0);
+    // The same unit, under its own id, on the new account.
+    assert.deepEqual(await units(NEW), ["ZZITCB167321"]);
+    assert.equal((await pg.query("select id from account_equipment where serial_key = 'zzitcb167321'")).rows[0].id, uid);
+    // On the install: the serial on the row, the notice, and the move note in its history.
     const row = await installRow(id);
     assert.match(row.serial ?? "", /ZZITCB167321/);
     assert.match(row.machines ?? "", /ZZITCB167321/);
@@ -100,12 +101,10 @@ test("Move takes the unit off the old account as Remove does, puts the serial on
     const log = (await pg.query("select action, detail from activity where entity_type = 'install' and entity_id = $1", [id])).rows;
     assert.equal(log.length, 1);
     assert.equal(log[0].action, "moved-serial");
-    assert.ok(log[0].detail.startsWith(retired[0].movedNote));
-    // The install's list is synced at once, so the unit is on the new account and the serial is held there.
-    assert.deepEqual(await units(NEW), ["ZZITCB167321"]);
-    // So Put back on the old account is refused until it is removed from the new one: never two accounts at once.
-    await assert.rejects(putBackEquipmentUnit(sql, retired[0].id), new RegExp(`is on ${NEW} now`));
-    assert.deepEqual(await units(OLD), ["ZZITCB999000"]);
+    assert.match(log[0].detail, new RegExp(`^Moved from ${OLD} to install WO-1120 by sam\\.zz \\d{1,2}/\\d{1,2}/\\d{4} · `));
+    // The old account's activity says where it went.
+    const said = (await pg.query("select detail from activity where entity_type in ('customer', 'equipment') and detail like 'Moved to %'")).rows.map((r) => r.detail);
+    assert.deepEqual(said, [`Moved to ${NEW} with install #${id}: SN ZZITCB167321`]);
   } finally {
     await pg.close();
   }
@@ -126,7 +125,7 @@ test("two installs moving the same serial at once: one gets it, the other is ref
     const won = results.filter((r) => r.status === "fulfilled" && /moved from/.test(r.value.notice));
     assert.equal(won.length, 1, JSON.stringify(results.map((r) => r.status === "fulfilled" ? r.value.notice : String(r.reason))));
     assert.deepEqual(await units(OLD), []);
-    assert.equal((await pg.query("select count(*)::int as n from account_equipment_retired")).rows[0].n, 1);
+    assert.equal((await pg.query("select count(*)::int as n from account_equipment_retired")).rows[0].n, 0, "moved, not retired");
     const holders = (await pg.query("select customer from account_equipment where serial_key = 'zzitcb167321'")).rows.map((r) => r.customer);
     assert.equal(holders.length, 1);
     const lost = holders[0] === NEW ? b : a;

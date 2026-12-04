@@ -1,12 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { getSql, type Sql } from "@/lib/db";
+import { getSql, oneStep, type Sql } from "@/lib/db";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { installMachines, serializeMachines } from "@/lib/ops/machines";
 import { foldVisitUnits, applySerialInPlace, dedupeMachineSerials } from "@/lib/ops/install-form";
 import { catalogModels } from "@/lib/ops/equipment";
 import { catalogNames } from "@/lib/ops/inspection-api";
-import { assertUnlocked } from "@/lib/ops/equipment-lock";
+import { assertUnitUnlocked, assertUnlocked } from "@/lib/ops/equipment-lock";
 import { LOCKED_BY_ASSIGNED } from "@/lib/ops/equipment-lock-rules";
 import { isBarn, siteLabel, slotId } from "@/lib/ops/warehouse";
 import { normalizeCustomerKey, serialKey as accountSerialKey } from "@/lib/ops/account-equip";
@@ -558,59 +558,55 @@ export async function pullSerial(sql: Sql, userId: string, data: SerialPullInput
             [data.installId],
           )
         )[0];
-        const wrote = await writeInstallSerial(sql, data.installId, shown, data.machineIndex ?? null, {
-          model: accountHit.catalogModel,
-          powerVoltage: null,
-        });
-        if (wrote === "duplicate") return alreadyOnInstall(sql, data.installId, shown, accountHit.catalogModel);
         const actor = await deskUsername(sql, context.userId);
-        try {
-          // The same as the unit's own Remove: kept on the old account's Retired list, with its history, and Put back works.
-          const { removeEquipmentUnit } = await import("@/lib/ops/account-equip-import");
-          const { asActor } = await import("@/lib/ops/unit-history");
-          await removeEquipmentUnit(asActor(sql, actor, "move"), accountHit.id, { userId: context.userId, name: actor });
-        } catch (e) {
-          // Still on the old account (locked, or an Eversys module on it): the install's list goes back as it was.
-          if (before) {
-            await sql.query("update installs set equipment = $2, serial = $3, power_voltage = $4, machines = $5, updated_at = now() where id = $1", [
-              data.installId,
-              before.equipment,
-              before.serial,
-              before.power_voltage,
-              before.machines,
-            ]);
-          }
-          throw e;
-        }
-        // The install's list onto its account now, as the install window's save does: the serial is held there at
-        // once, so Put back on the old account is refused until it is removed here, and no second unit appears.
-        const { syncInstallUnits } = await import("@/lib/ops/inspection-api");
-        await syncInstallUnits(sql, data.installId);
-        // The new unit keeps the old one's Part #, Ownership, Install date, Condition, Electrical and Model (11/19).
-        // Before the install-date fill, which then fills only a date the old unit didn't have.
-        {
-          const { asActor } = await import("@/lib/ops/unit-history");
-          const { carryUnitDetails, unitBySerial } = await import("@/lib/ops/unit-move");
-          const target = (await sql.query<{ customer: string }>("select customer from installs where id = $1", [data.installId]))[0]?.customer ?? "";
-          const made = await unitBySerial(sql, target, serialKey(shown));
-          // Never a quiet half-move: the unit left the old account, so it must be on the new one now.
-          if (!made)
-            throw new Error(
-              `Serial ${shown} came off ${accountHit.customer} but isn't on this install's account. It's on ${accountHit.customer}'s Retired list: Put back returns it.`,
+        // A locked unit waits for its owner (Chuy, 12/4): refused before anything is written.
+        await assertUnitUnlocked(sql, accountHit.id);
+        const installId = data.installId;
+        const note = movedNote(accountHit.customer, installId, before?.wo ?? null, actor);
+        // One step (M5 part 3, Chuy 12/4): the same unit moves to the install's account, keeping its id, details and
+        // history; the machine's timeline reads "moved", and the old account lists it under Machines that were here.
+        // The install's list, the unit, its Eversys module and its open installs on the old account go together.
+        const moved = await oneStep(
+          sql,
+          async (tx) => {
+            const wrote = await writeInstallSerial(tx, installId, shown, data.machineIndex ?? null, { model: accountHit.catalogModel, powerVoltage: null });
+            if (wrote === "duplicate") return null;
+            const { syncInstallUnits, takeUnitOffOpenInstalls } = await import("@/lib/ops/inspection-api");
+            // Off the old account's open installs, as when it left by Remove.
+            await takeUnitOffOpenInstalls(tx, accountHit.id);
+            const [to] = await tx.query<{ customer: string }>(
+              `update account_equipment a
+                  set customer = i.customer,
+                      customer_id = coalesce(${listedAccountSql("i.customer_id", "i.customer")}, katz_customer_id(i.customer)),
+                      updated_at = now()
+                 from installs i
+                where a.id = $1 and i.id = $2 and lower(btrim(a.customer)) = lower(btrim($3))
+                returning a.customer`,
+              [accountHit.id, installId, accountHit.customer],
             );
-          await carryUnitDetails(asActor(sql, actor, "move"), accountHit.id, made);
-        }
-        // Pulled onto an Installed install: the unit takes its date when the install made it (11/18).
-        const { fillInstallDatesFor } = await import("@/lib/ops/install-date-fill");
-        await fillInstallDatesFor(sql, data.installId, actor);
-        const note = movedNote(accountHit.customer, data.installId, before?.wo ?? null, actor);
-        await sql.query(
-          `update account_equipment_retired
-              set links = links || jsonb_build_object('moved_note', $2::text, 'moved_to_install', $3::int)
-            where id = (select max(id) from account_equipment_retired where unit_id = $1)`,
-          [accountHit.id, note, data.installId],
+            if (!to) throw new Error(`Serial ${shown} is no longer on ${accountHit.customer}. Look it up again.`);
+            // Its Eversys module is in the machine: it goes along.
+            await tx.query(
+              `update modules
+                  set assigned_customer = $2,
+                      assigned_customer_id = (select a.customer_id from account_equipment a where a.id = $1),
+                      location = case when lower(btrim(coalesce(location, ''))) = lower(btrim($3)) then $2 else location end,
+                      updated_at = now()
+                where assigned_unit_id = $1`,
+              [accountHit.id, to.customer, accountHit.customer],
+            );
+            // The install's list onto its account: the unit, already there with the serial, joins the install's visit.
+            await syncInstallUnits(tx, installId);
+            const { fillInstallDatesFor } = await import("@/lib/ops/install-date-fill");
+            await fillInstallDatesFor(tx, installId, actor);
+            const { logOnAccount, unitWord } = await import("@/lib/ops/account-equip-import");
+            await logOnAccount(tx, accountHit.customer, accountHit.id, actor, `Moved to ${to.customer} with install #${installId}: ${unitWord(shown)}`);
+            await logActivity(tx, context.userId, "install", installId, "moved-serial", `${note} · ${accountHit.catalogModel} · SN ${shown}`);
+            return to.customer;
+          },
+          { actor, action: "move" },
         );
-        await logActivity(sql, context.userId, "install", data.installId, "moved-serial", `${note} · ${accountHit.catalogModel} · SN ${shown}`);
+        if (moved == null) return alreadyOnInstall(sql, installId, shown, accountHit.catalogModel);
         const notice = `Serial ${shown} moved from ${accountHit.customer} to this install · ${accountHit.catalogModel}`;
         await setInstallNotice(sql, data.installId, notice);
         return {
