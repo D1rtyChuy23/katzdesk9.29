@@ -350,7 +350,10 @@ export async function linkCheckFor(sql: Sql, userId: string): Promise<LinkCheck>
          from account_equipment`,
     )
   )[0]!;
-  const retiredUnits = has("account_equipment_retired", "id") ? await count(sql, "select count(*)::int as n from account_equipment_retired") : 0;
+  // Retired only: a unit Return to barn took off (M5 part 2) is counted on its own below.
+  const retiredUnits = has("account_equipment_retired", "id")
+    ? await count(sql, `select count(*)::int as n from account_equipment_retired${has("account_equipment_retired", "off_kind") ? " where off_kind is distinct from 'returned'" : ""}`)
+    : 0;
   const wh = (
     await sql.query<Record<string, number>>(
       `select count(*)::int as total,

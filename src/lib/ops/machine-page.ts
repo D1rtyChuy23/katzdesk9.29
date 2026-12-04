@@ -127,7 +127,8 @@ export async function machinePageFor(sql: Sql, id: number): Promise<MachinePage>
   // writes a line per field; they read as one.
   type H = { unit_id: number; at: string; action: string; field: string | null; old_value: string | null; new_value: string | null; actor: string; customer: string | null; install_id: number | null; note: string | null };
   const history = await sql.query<H>(
-    `select h.unit_id, ${AT("h.at")} as at, h.action, h.field, h.old_value, h.new_value, h.actor, h.customer, h.install_id, h.note
+    `select h.unit_id, ${AT("h.at")} as at, h.action, h.field, h.old_value, h.new_value, h.actor, h.customer, h.install_id,
+            case when h.action = 'return' then null else h.note end as note
        from equipment_history h where h.unit_id = any($1::int[]) order by h.at desc, h.id desc limit ${HISTORY_LIMIT}`,
     [unitIds],
   );

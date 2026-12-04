@@ -2900,7 +2900,10 @@ export async function returnAssetToWarehouseFor(sql: any, data: { id: number; si
 	await oneStep(
 		sql,
 		async (tx: any) => {
-			if (returnTakesUnits(prev)) await takeMachineOffAccounts(tx, prev, { userId: context.userId, name: who });
+			// Read again, locked: an Assign or an Installed step that landed since the read above decides what comes off.
+			const cur = (await tx.query("select status, sold_to, machine_id from assets where id = $1 for update", [data.id]))[0];
+			if (!cur) throw new Error("Asset not found");
+			if (returnTakesUnits(cur)) await takeMachineOffAccounts(tx, cur, { userId: context.userId, name: who });
 			if (prev.install_id) {
 				const dealId = await stampWarehouseSerial(tx, "installs", prev.install_id, unit, "clear", false);
 				if (dealId) await stampWarehouseSerial(tx, "deals", Number(dealId), unit, "clear", false);
@@ -2923,16 +2926,17 @@ export async function returnAssetToWarehouseFor(sql: any, data: { id: number; si
         updated_at = now()
       where id = ${data.id}`;
 			await logActivity(tx, context.userId, "asset", data.id, "returned", `${data.pallet}-L${data.level}`);
-			await flagRackArrival(tx, context.userId, data.id, {
-				site: prev.site,
-				pallet: prev.pallet,
-				level: prev.level,
-				line_no: prev.line_no,
-				status: prev.status,
-			});
 		},
 		{ actor: who, action: "return" },
 	);
+	// After the step, as before: its notice can set up its own table, which shouldn't hold the step's locks.
+	await flagRackArrival(sql, context.userId, data.id, {
+		site: prev.site,
+		pallet: prev.pallet,
+		level: prev.level,
+		line_no: prev.line_no,
+		status: prev.status,
+	});
 	return mapAsset((await sql`select * from assets where id = ${data.id}`)[0]);
 }
 /** The account units Return to barn would take off with this record (M5 part 2), for the Return form's warning. */

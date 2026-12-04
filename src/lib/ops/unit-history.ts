@@ -74,7 +74,8 @@ const map = (r: Row): HistoryEntry => ({
   oldValue: r.old_value,
   newValue: r.new_value,
   actor: r.actor,
-  note: r.note,
+  // 0130's delete note says a kept copy can be put back; a unit Return took off (M5 part 2) can't be.
+  note: r.action === "return" ? null : r.note,
 });
 
 /** A unit's history, newest first. */

@@ -191,3 +191,47 @@ test("0154 is additive and waits at most 15s for a lock", () => {
   assert.match(src, /^set local lock_timeout = '15s';$/m);
   assert.doesNotMatch(src, /\b(delete from|drop table|drop column|truncate)\b/i);
 });
+
+for (const serial of ["ZZ-RT-10", null]) {
+  test(`fix: returned from an Installed install, then pulled for it again, it's placed again (${serial ? "serial" : "no serial"})`, async () => {
+    const { sql, q, close } = await db();
+    try {
+      const { oneStep } = await import("../src/lib/db.ts");
+      const { syncInstallUnits } = await import("../src/lib/ops/inspection-api.ts");
+      const { installedStep, placeInstalledRecords } = await import("../src/lib/ops/machine-moves.ts");
+      const model = serial ? MODEL : "Test grinder";
+      const a = await asset(q, serial, model);
+      const [{ id }] = await q("insert into installs (customer, equipment) values ($1, $2) returning id", [CAFE, model]);
+      await api.assignAssetToInstallFor(sql, { assetId: a.id, installId: Number(id) }, { userId: "u_tech" });
+      await syncInstallUnits(sql, Number(id));
+      await oneStep(sql, (tx) => installedStep(tx, Number(id), { equipStatus: "Installed", complete: true }, "u_boss"));
+      await back(sql, a.id);
+      // Opening the Installed install again doesn't make the returned unit again.
+      await syncInstallUnits(sql, Number(id));
+      assert.deepEqual(await unitsOn(q, a.machine_id), [], "still off after the install is opened");
+      // Pulled for the same install again: the Installed step puts it back at the account.
+      await api.assignAssetToInstallFor(sql, { assetId: a.id, installId: Number(id) }, { userId: "u_tech" });
+      const out = await placeInstalledRecords(sql, Number(id), "u_boss");
+      assert.deepEqual(out.placed, [a.id]);
+      assert.equal((await record(q, a.id)).status, "at-account");
+      assert.equal((await q("select count(*)::int as n from account_equipment where customer = $1", [CAFE]))[0].n, 1);
+    } finally {
+      await close();
+    }
+  });
+}
+
+test("fix: the Machine page's return line doesn't say it can be put back", async () => {
+  const { sql, q, close } = await db();
+  try {
+    const { machinePageFor } = await import("../src/lib/ops/machine-page.ts");
+    const p = await placed(sql, q, "ZZ-RT-11");
+    await back(sql, p.assetId);
+    const lines = (await machinePageFor(sql, p.machineId)).events.map((e) => e.text);
+    const ret = lines.find((t) => t.startsWith("Returned to the warehouse from"));
+    assert.ok(ret, lines.join(" | "));
+    assert.doesNotMatch(ret, /put back/);
+  } finally {
+    await close();
+  }
+});

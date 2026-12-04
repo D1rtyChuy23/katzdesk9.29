@@ -181,7 +181,8 @@ export const ACCOUNT_LISTS: AccountList[] = [
     label: "Retired equipment",
     table: "account_equipment_retired",
     match: "lower",
-    where: "not exists (select 1 from account_equipment a where a.id = t.unit_id)",
+    // As the Retired tab lists them: a unit Return to barn took off (M5 part 2) isn't retired.
+    where: "not exists (select 1 from account_equipment a where a.id = t.unit_id) and t.off_kind is distinct from 'returned'",
   },
   { key: "providers", label: "Out Of Network providers", table: "customer_providers", match: "lower", where: PROVIDER_LIVE },
   { key: "woHistory", label: "Work order history", table: "wo_history", match: "trim" },
@@ -397,7 +398,8 @@ export const TICKET_LISTS: AccountList[] = [
     label: "Retired equipment",
     table: "account_equipment_retired",
     match: "lower",
-    where: "not exists (select 1 from account_equipment a where a.id = t.unit_id)",
+    // As the Retired tab lists them: a unit Return to barn took off (M5 part 2) isn't retired.
+    where: "not exists (select 1 from account_equipment a where a.id = t.unit_id) and t.off_kind is distinct from 'returned'",
   },
   { key: "providers", label: "Out Of Network providers", table: "customer_providers", match: "lower", where: PROVIDER_LIVE },
   { key: "modules", label: "Eversys modules (Asset History)", table: "modules", match: "trim", name: "assigned_customer", id: "assigned_customer_id" },
