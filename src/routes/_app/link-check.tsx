@@ -197,6 +197,7 @@ function Page() {
                   {/* Phase M4: each machine's stored status, and whether it still matches its records. */}
                   Machine status: {r.machines.machineStatus.byStatus.map((b) => `${MACHINE_STATUS_LABEL[b.status] ?? b.status} ${fmt(b.n)}`).join(" · ")}
                   {r.machines.machineStatus.alsoInWarehouse ? ` · ${fmt(r.machines.machineStatus.alsoInWarehouse)} on an account and also in the warehouse` : ""}
+                  {r.machines.machineStatus.returnedCopies ? ` · ${fmt(r.machines.machineStatus.returnedCopies)} taken off an account by Return to barn` : ""}
                   {" · "}
                   {r.machines.machineStatus.different ? (
                     <span className="font-medium text-amber-700 dark:text-amber-400">

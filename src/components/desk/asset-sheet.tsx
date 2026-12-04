@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   assignAssetToInstall,
   assignAssetToService,
+  getUnitsOffOnReturn,
   listInstalls,
   markAssetSold,
   returnAssetToWarehouse,
@@ -50,6 +51,12 @@ export function AssetSheet({
     queryFn: () => listInstalls(),
     enabled: !!asset,
   });
+  // Return to barn takes a placed machine's account unit off the account (M5 part 2): said before it saves.
+  const unitsOff = useQuery({
+    queryKey: ["units-off-on-return", asset?.id],
+    queryFn: () => getUnitsOffOnReturn({ data: { id: asset!.id } }),
+    enabled: !!asset && asset.status !== "assigned" && asset.status !== "sold",
+  });
   const [soldTo, setSoldTo] = useState("");
   const [model, setModel] = useState(asset?.model ?? "");
   const [owned, setOwned] = useState(asset?.customerOwned ?? "");
@@ -95,6 +102,9 @@ export function AssetSheet({
     onSuccess: () => {
       toast.success("Back on the rack");
       void qc.invalidateQueries({ queryKey: ["assets"] });
+      void qc.invalidateQueries({ queryKey: ["units-off-on-return"] });
+      void qc.invalidateQueries({ queryKey: ["account-equipment"] });
+      void qc.invalidateQueries({ queryKey: ["machines-were-here"] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       void qc.invalidateQueries({ queryKey: ["installs"] });
       void qc.invalidateQueries({ queryKey: ["jobs"] });
@@ -569,6 +579,12 @@ export function AssetSheet({
                     ))}
                   </SelectField>
                 </div>
+                {unitsOff.data?.length ? (
+                  <p className="text-sm text-amber-700 dark:text-amber-400" data-testid="return-units-off">
+                    {unitsOff.data.map((u) => `${u.serial ? `SN ${u.serial}` : "The unit with no serial"} on ${u.customer}`).join(", ")}{" "}
+                    {unitsOff.data.length === 1 ? "comes" : "come"} off the account. It stays in the machine's history and under &ldquo;Machines that were here&rdquo;.
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => ret.mutate()} disabled={ret.isPending || held} title={lockTip}>
                     Return to warehouse

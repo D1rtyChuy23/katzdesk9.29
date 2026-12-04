@@ -142,20 +142,20 @@ test("fix: a placeholder serial takes no unit off another account, and lands on 
   }
 });
 
-test("fix: a no-serial record assigned again after a return doesn't share its machine with the unit still listed", async () => {
+test("fix: a no-serial record assigned again after a return never shares its machine with a listed unit", async () => {
   const { q, sql, close } = await db();
   try {
     const api = await import("../src/lib/ops/api.ts");
     const a = await asset(q, null, "Test grinder");
     await S.assignStockFor(sql, { id: a.id, customer: CAFE }, "u_boss");
-    // Return to barn leaves the first unit on the account, as before M5.
+    // Return to barn takes the first unit off the account in the same step (M5 part 2).
     await api.returnAssetToWarehouseFor(sql, { id: a.id, site: "barn-back", pallet: "A", level: 1 }, { userId: "u_boss" });
+    assert.deepEqual(await unitsOn(q, CAFE), [], "the first unit is off the account");
     await S.assignStockFor(sql, { id: a.id, customer: OTHER }, "u_boss");
-    const [first] = await unitsOn(q, CAFE);
     const [second] = await unitsOn(q, OTHER);
-    assert.equal(first.machine_id, a.machine_id, "the first unit keeps the record's machine");
-    assert.notEqual(second.machine_id, a.machine_id, "the second unit gets its own machine");
-    assert.ok(!(await kinds(q, a.machine_id)).includes("moved"), "the first machine never reads as moved away");
+    assert.equal(second.machine_id, a.machine_id, "with no listed unit left on it, the record's machine takes the new unit");
+    const k = await kinds(q, a.machine_id);
+    assert.ok(k.includes("returned") && !k.includes("moved"), "returned, then placed again: never moved from the cafe");
   } finally {
     await close();
   }

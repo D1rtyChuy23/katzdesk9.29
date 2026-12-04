@@ -155,3 +155,30 @@ export async function placeInstalledRecords(sql: Sql, installId: number, userId:
   // Only who: each save in the step keeps its own history action.
   return oneStep(sql, (tx) => installedStep(tx, installId, null, userId), { actor: row.name });
 }
+
+/** The warehouse record as Return reads it. */
+export type ReturningRecord = { status: string | null; sold_to: string | null; machine_id: number | null };
+
+/**
+ * Whether Return to barn takes this record's machine off its account (M5 part 2, Chuy 12/4): a record at the account.
+ * One still pulled for a pending install is "Remove" from it, as before; a sold one keeps the owner's rule.
+ */
+export function returnTakesUnits(rec: ReturningRecord): boolean {
+  if (rec.machine_id == null) return false;
+  const status = (rec.status ?? "").trim();
+  if (status === "at-account") return true;
+  return Boolean(rec.sold_to?.trim()) && !["assigned", "sold", "removed"].includes(status);
+}
+
+export type UnitOff = { unitId: number; customer: string; serial: string | null };
+
+/** The account units Return would take off with this record, for the Return form's warning. Reads only. */
+export async function unitsOffOnReturn(sql: Sql, rec: ReturningRecord): Promise<UnitOff[]> {
+  if (!returnTakesUnits(rec)) return [];
+  const rows = await sql.query<{ id: number; customer: string; serial: string | null }>(
+    "select id, customer, nullif(btrim(serial), '') as serial from account_equipment where machine_id = $1 order by id",
+    [rec.machine_id],
+  );
+  return rows.map((r) => ({ unitId: Number(r.id), customer: r.customer, serial: r.serial }));
+}
+

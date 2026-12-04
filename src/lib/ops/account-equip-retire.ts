@@ -122,6 +122,8 @@ export async function listRetiredUnits(sql: Sql, customer: string, customerId: n
        from account_equipment_retired r
       where ${ofAccount({ name: "r.customer", id: "r.customer_id", match: "lower", byId, nameParam: "$1", idParam: "$2" })}
         and not exists (select 1 from account_equipment a where a.id = r.unit_id)
+        -- A machine Return to barn took off (M5 part 2) is in the warehouse, not retired: not listed, no Put back.
+        and r.off_kind is distinct from 'returned'
       order by r.retired_at desc, r.id desc`,
     byId ? [name, customerId] : [name],
   );
@@ -223,12 +225,13 @@ export function restoreUnitSql(): string {
  */
 export async function restoreRetiredUnit(sql: Sql, retiredId: number): Promise<{ id: number }> {
   const r = (
-    await sql.query<{ unit_id: number; customer: string; customer_id: number | null; serial: string | null; serial_key: string | null }>(
-      "select unit_id, customer, customer_id, serial, serial_key from account_equipment_retired where id = $1",
+    await sql.query<{ unit_id: number; customer: string; customer_id: number | null; serial: string | null; serial_key: string | null; off_kind: string | null }>(
+      "select unit_id, customer, customer_id, serial, serial_key, off_kind from account_equipment_retired where id = $1",
       [retiredId],
     )
   )[0];
   if (!r) throw new Error("That machine isn't on the retired list.");
+  if (r.off_kind === "returned") throw new Error("That machine went back to the warehouse. Assign it from the warehouse to put it on an account.");
   // Back on the account its id names while that's listed (C6), else the one its name finds in any capitals, as before.
   const account = (
     await sql.query<{ id: number; name: string }>(

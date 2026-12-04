@@ -80,7 +80,8 @@ test("the backfill: one machine per serial, one per unit with no serial; bulk an
     const [ma] = await q("select serial, serial_key, model, origin_table, origin_id from machines where id = $1", [A]);
     assert.deepEqual(ma, { serial: "SN-A100", serial_key: "sn-a100", model: "Zz Brewer", origin_table: "account_equipment", origin_id: a1.id });
 
-    const strip = (rows) => rows.map(({ machine_id: _machine, ...r }) => r);
+    // machine_id is M1's own column; off_kind is 0154's (M5 part 2), empty on every row here.
+    const strip = (rows) => rows.map(({ machine_id: _machine, off_kind: _off, ...r }) => r);
     assert.deepEqual(strip(await q("select * from account_equipment order by id")), before.a);
     assert.deepEqual(strip(await q("select * from assets order by id")), before.w);
     assert.deepEqual(strip(await q("select * from account_equipment_retired order by id")), before.r);

@@ -1307,7 +1307,7 @@ export const listAccountEquipment = createServerFn({ method: "GET" })
   .validator((d: z.infer<typeof listInput>) => listInput.parse(d ?? {}))
   .handler(async ({ data }): Promise<AccountEquipRow[]> => readAccountUnits(await ready(), data.customer, data.customerId ?? null, data.area ?? "accounts"));
 
-async function dropEquipmentLinks(sql: Awaited<ReturnType<typeof ready>>, id: number) {
+export async function dropEquipmentLinks(sql: Sql, id: number) {
   await sql.query("delete from install_inspection_units where equipment_id = $1", [id]);
   await sql.query("delete from install_inspection_photos where equipment_id = $1", [id]);
   await sql.query("delete from pm_runbook_unit_links where account_equipment_id = $1", [id]);
@@ -1377,10 +1377,10 @@ export const listRetiredEquipment = createServerFn({ method: "GET" })
   .handler(async ({ data }) => listRetiredUnits(await ready(), data.customer, data.customerId ?? null, data.area ?? "accounts"));
 
 /** "SN ZZB1234", or "a unit with no serial". */
-const unitWord = (serial: string | null | undefined, none = "a unit with no serial") => (serial?.trim() ? `SN ${serial.trim()}` : none);
+export const unitWord = (serial: string | null | undefined, none = "a unit with no serial") => (serial?.trim() ? `SN ${serial.trim()}` : none);
 
 /** A line on the account's activity, or on the unit itself when the account has no directory row. */
-async function logOnAccount(sql: Sql, customer: string, unitId: number, who: string | null | undefined, detail: string): Promise<void> {
+export async function logOnAccount(sql: Sql, customer: string, unitId: number, who: string | null | undefined, detail: string): Promise<void> {
   await sql
     .query(
       `insert into activity (entity_type, entity_id, actor_name, action, detail)
