@@ -33,16 +33,24 @@ Asked by Grok through Chuy; Jesus approved on 12/4 at 2:44 PM CT. A site that ha
 
 ## My calls (Claude), for Chuy to check
 
-- **Matching:** the desk's own same-model rule (`sameUnitModel`: the same catalog model, or names that read as the same model). Each machine on the target, in list order, takes the first unused template machine of its model.
+- **Matching:** machines pair by catalog model first. For machines still left, the desk's looser same-model rule applies (`sameUnitModel`: names that read as the same model). Each machine on the target, in list order, takes the first unused template machine of its model.
 - **"Empty" means nothing is on the check:** no photo, status Not inspected, and no notes. That's slightly stricter than "no photo or status", so nothing anyone typed is overwritten.
 - **Unit-level fields** (visit kind, core-hole answer, note) are filled only when the target has none chosen.
-- **Visit kind:** the template keeps only a kind someone chose (Replace counts as Existing). A kind the desk worked out from install dates isn't kept, so a template never turns a new unit into Existing by itself.
+- **Visit kind:**
+  - The template keeps only a kind someone chose; Replace counts as Existing.
+  - Apply only ever sets Existing, and only on a machine that reads as New with no choice made. New is never set: it's the default, and a machine the desk reads as Existing (a serial and an install date on the account) stays Existing. (Fable review.)
+- **A machine that is Existing on the target gets no checks:** the form hides them, and it's passed already. (Fable review.)
 - **The form's rules hold on apply:**
   - Pass or Fail is copied only together with its photos, since the form needs a photo for both.
   - Space is set to Pass only when the target ends with a Yes or No on the core hole.
   - The core-hole check is filled only when the target's answer is Yes.
   - The 12-photo limit per check holds.
 - **Apply is one step:** all of it is saved, or none.
+  - It locks the template and the install's machines first.
+  - It writes a check only if the check is still empty as it saves, so a tech's save that lands meanwhile stands.
+  - It copies photos only onto a check it wrote.
+  - The history line counts what was actually written. (Fable review.)
 - **"The owner"** for a completed install is the same owner check the equipment list uses ("only the owner can change them").
 - **Template names are unique,** ignoring case. Saving under a name already taken is refused with a message; delete the old one first.
+- **Save keeps the core-hole check only when that machine's answer is Yes.** (Fable review.)
 - **Every machine on the source is saved,** including one with nothing on it yet, so the template keeps the site's machine list. The confirm shows "nothing to fill" for those.
