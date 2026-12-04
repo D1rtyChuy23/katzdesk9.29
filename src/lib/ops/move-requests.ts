@@ -1,7 +1,8 @@
 /**
  * Moving a unit to another account is an Admin's (Chuy, 11/19). When someone else says yes to "Serial X is on
  * <account>'s inventory. Move it?", the move is asked of an Admin instead, and nothing moves. An Admin confirms it
- * (the same move an Admin's own yes makes: details kept, the old account's Retired list notes it) or declines it.
+ * (the same move an Admin's own yes makes: the same unit moves, M5 part 3, and the old account lists it under
+ * Machines that were here) or declines it.
  */
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
