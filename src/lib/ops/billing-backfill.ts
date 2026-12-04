@@ -8,6 +8,9 @@
  *   Amount, Discount Item, Discount Amount, Record total (after discount). The lines of one NetSuite record per WO.
  * - invoices: WO, SO #, SO status, Invoice #, Invoice date, Invoice status, Invoice total, Amount remaining,
  *   Charges source, Corrigo net (reference). One row per invoice (Voided ones too), and Sales Orders with no invoice yet.
+ *   NetSuite's own export names are read too (Ledgertron's, 12/3: invoice, amount, sales_order, wo, customer,
+ *   invoice_date, status): a bare Status is the invoice's, and in a sheet with no Item column a bare Amount is the
+ *   invoice's total (the main line's amount). An explicit Invoice status or Invoice total column always wins.
  *
  * Per record (a ticket, or one WO of an install or a PM):
  * - not locked (no live invoice in KatzDesk yet): charges first (credit lines netted by item, the discount as the
@@ -92,6 +95,38 @@ const ALIASES: Record<Field, string[]> = {
   corrigoNet: ["corrigo net reference", "corrigo net"],
 };
 
+/** What each field is called on screen, for the columns a file was read with (12/3). */
+const FIELD_LABEL: Record<Field, string> = {
+  wo: "WO",
+  sourceInvoice: "Source invoice #",
+  sourceSo: "Source SO #",
+  nsCustomer: "NetSuite customer",
+  location: "Location",
+  item: "Item",
+  itemType: "Item type",
+  description: "Description",
+  qty: "Qty",
+  rate: "Rate",
+  amount: "Amount",
+  discountItem: "Discount Item",
+  discountAmount: "Discount Amount",
+  recordTotal: "Record total",
+  so: "SO #",
+  soStatus: "SO status",
+  invoice: "Invoice #",
+  invoiceDate: "Invoice date",
+  invoiceStatus: "Invoice status",
+  invoiceTotal: "Invoice total",
+  remaining: "Amount remaining",
+  chargesSource: "Charges source",
+  corrigoNet: "Corrigo net",
+};
+const LINE_FIELDS = new Set<Field>(["sourceInvoice", "sourceSo", "location", "item", "itemType", "description", "qty", "rate", "amount", "discountItem", "discountAmount", "recordTotal"]);
+const INVOICE_FIELDS = new Set<Field>(["so", "soStatus", "invoice", "invoiceDate", "invoiceStatus", "invoiceTotal", "remaining", "chargesSource", "corrigoNet"]);
+
+/** NetSuite says Paid In Full: nothing is left to pay, whatever the file leaves out. */
+const isPaidInFull = (status: string) => /^paid in full$/i.test(status.trim());
+
 /** "Record total (after discount)" → "record total after discount"; "Invoice #" → "invoice". */
 export function headerKey(raw: unknown): string {
   return String(raw ?? "")
@@ -141,13 +176,38 @@ export type BackfillInvoiceRow = {
   nsCustomer: string;
 };
 
+/**
+ * One sheet as read (12/3): its kind and rows, the columns used ("status → Invoice status"), the headers not used, and
+ * what's missing that changes the outcome (a sheet of invoices with no status: its new invoices are left out).
+ */
+export type BackfillSheet = {
+  file: string;
+  sheet: string;
+  kind: "charges" | "invoices" | "both";
+  rows: number;
+  used: string[];
+  unused: string[];
+  missing: string[];
+};
+
+/** One line on how a sheet was read: the columns used, the ones not, and what's missing. */
+export function sheetColumnsNote(s: Pick<BackfillSheet, "used" | "unused" | "missing">): string {
+  return [
+    s.used.length ? `Read: ${s.used.join(", ")}.` : "",
+    s.unused.length ? `Not used: ${s.unused.join(", ")}.` : "",
+    s.missing.includes("Invoice status") ? "No Invoice status column: its new invoices are left out, and the ones already here keep their own status." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export type BackfillRead = {
   lines: BackfillLine[];
   invoices: BackfillInvoiceRow[];
   /** Rows with no WO, or nothing to read. */
   skipped: number;
   /** What each file and sheet was read as. */
-  sheets: { file: string; sheet: string; kind: "charges" | "invoices" | "both"; rows: number }[];
+  sheets: BackfillSheet[];
   /** Sheets with no WO column. */
   ignored: string[];
 };
@@ -174,17 +234,36 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
         out.ignored.push(`${f.file}${f.sheets.length > 1 ? ` (${sheet.name})` : ""}`);
         continue;
       }
+      const head = sheet.matrix[at] ?? [];
       const cols = new Map<Field, number>();
-      (sheet.matrix[at] ?? []).forEach((c, i) => {
+      head.forEach((c, i) => {
         const field = BY_HEADER.get(headerKey(c));
         if (field && !cols.has(field)) cols.set(field, i);
       });
+      // NetSuite's own export names (12/3), only where no explicit column says it.
+      const keys = head.map(headerKey);
+      const fallback = (field: Field, key: string) => {
+        if (!cols.has(field) && keys.includes(key)) cols.set(field, keys.indexOf(key));
+      };
+      fallback("invoiceStatus", "status");
+      if (!cols.has("item")) fallback("invoiceTotal", "amount");
       const hasLines = cols.has("item") && (cols.has("amount") || cols.has("rate"));
       const hasInvoices = cols.has("invoice") || cols.has("so");
       if (!hasLines && !hasInvoices) {
         out.ignored.push(`${f.file}${f.sheets.length > 1 ? ` (${sheet.name})` : ""}`);
         continue;
       }
+      const reads = (field: Field) => (LINE_FIELDS.has(field) ? hasLines : INVOICE_FIELDS.has(field) ? hasInvoices : true);
+      const used: string[] = [];
+      const unused: string[] = [];
+      head.forEach((c, i) => {
+        const raw = cellText(c);
+        if (!raw) return;
+        const fields = [...cols].filter(([field, at]) => at === i && reads(field)).map(([field]) => FIELD_LABEL[field]);
+        if (fields.length) used.push(`${raw} → ${fields.join(" + ")}`);
+        else unused.push(raw);
+      });
+      const missing = cols.has("invoice") && !cols.has("invoiceStatus") ? ["Invoice status"] : [];
       let rows = 0;
       for (let i = at + 1; i < sheet.matrix.length; i++) {
         const row = sheet.matrix[i] ?? [];
@@ -225,15 +304,16 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
           const so = cellText(get("so")).toUpperCase().replace(/\s+/g, "");
           if (invoice || so) {
             const source = cellText(get("chargesSource")).toLowerCase();
+            const status = cellText(get("invoiceStatus"));
             out.invoices.push({
               ...base,
               so,
               soStatus: cellText(get("soStatus")),
               invoice: noInvoiceYet(invoice, cellText(get("invoiceStatus"))) ? "" : invoice.toUpperCase().replace(/\s+/g, ""),
               date: parseCompletedDate(cellText(get("invoiceDate"))),
-              status: cellText(get("invoiceStatus")),
+              status,
               total: moneyCell(get("invoiceTotal")),
-              remaining: moneyCell(get("remaining")),
+              remaining: moneyCell(get("remaining")) ?? (isPaidInFull(status) ? 0 : null),
               chargesSource: source === "yes" || source === "y" || source === "true" || source === "1",
               corrigoNet: moneyCell(get("corrigoNet")),
               nsCustomer: cellText(get("nsCustomer")),
@@ -241,7 +321,7 @@ export function readBackfillSheets(files: { file: string; sheets: { name: string
           }
         }
       }
-      out.sheets.push({ file: f.file, sheet: sheet.name, kind: hasLines && hasInvoices ? "both" : hasLines ? "charges" : "invoices", rows });
+      out.sheets.push({ file: f.file, sheet: sheet.name, kind: hasLines && hasInvoices ? "both" : hasLines ? "charges" : "invoices", rows, used, unused, missing });
     }
   }
   return out;
@@ -1352,6 +1432,9 @@ export function backfillCounts(plans: BackfillPlan[]) {
     doubleBill: plans.filter((p) => p.amounts.doubleBill).length,
     nsMismatch: plans.filter((p) => p.amounts.nsMismatch && !p.amounts.doubleBill).length,
     corrigoMismatch: plans.filter((p) => p.amounts.corrigoMismatch).length,
+    /** Invoices the writes add, and ones already here they update (Grok, 12/3). */
+    invoicesNew: writes.reduce((a, p) => a + p.invoices.filter((i) => i.change === "new").length, 0),
+    invoicesUpdated: writes.reduce((a, p) => a + p.invoices.filter((i) => i.change === "updated").length, 0),
     warnings: plans.filter((p) => p.warnings.length).length,
     /** Would write, but NetSuite bills another account: unticked until approved (11/15). */
     held: writes.filter((p) => p.hold).length,
@@ -1363,6 +1446,26 @@ export function backfillCounts(plans: BackfillPlan[]) {
       pm: writes.filter((p) => p.kind === "pm").length,
     },
   };
+}
+
+/** What NetSuite changed on an invoice already here, field by field (Grok, 12/3): "Open → Paid In Full · total $300.00 → $0.00". */
+export function invoiceChangeText(i: Pick<BackfillInvoicePlan, "before" | "status" | "total" | "remaining">): string {
+  const b = i.before;
+  if (!b) return "";
+  const m = (v: number | null) => (v == null ? "—" : money(v));
+  return [
+    b.status !== i.status ? `${b.status || "no status"} → ${i.status}` : "",
+    b.total !== i.total ? `total ${m(b.total)} → ${m(i.total)}` : "",
+    b.remaining !== i.remaining ? `left ${m(b.remaining)} → ${m(i.remaining)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** ", total $300.00 → $0.00" when NetSuite's total changed; nothing when it didn't. */
+export function totalChange(before: number | null, after: number | null): string {
+  if (after == null || before === after) return "";
+  return before == null ? `, total ${money(after)}` : `, total ${money(before)} → ${money(after)}`;
 }
 
 /** The history line a backfilled ticket, install or PM gets. */
@@ -1384,7 +1487,7 @@ export function backfillLogLine(p: BackfillPlan): string {
         .map((i) =>
           i.change === "new"
             ? `${i.invoice} new (${i.status}${i.total != null ? ` ${money(i.total)}` : ""})`
-            : `${i.invoice} ${i.before!.status === i.status ? i.status : `${i.before!.status} → ${i.status}`}${i.remaining != null ? ` (${money(i.remaining)} remaining)` : ""}`,
+            : `${i.invoice} ${i.before!.status === i.status ? i.status : `${i.before!.status} → ${i.status}`}${totalChange(i.before!.total, i.total)}${i.remaining != null ? ` (${money(i.remaining)} remaining)` : ""}`,
         )
         .join(", ")}`,
     );

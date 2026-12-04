@@ -534,7 +534,7 @@ async function planFiles(sql: Q, files: BackfillFile[]): Promise<BackfillPreview
  *
  * Tickets ($1-$3): their charges are ticket_charges, their SO and billed date on service_jobs, their invoices in
  * ticket_invoices. Installs and PMs ($5-$7, 11/5): each WO's NetSuite billing in record_ns_billing with its lines in
- * record_ns_charges, and their invoices in record_ns_invoices. $4: who; $8: the run (files, WO count, preview counts).
+ * record_ns_charges, and their invoices in record_ns_invoices. $4: who; $8: the run (files, WO count, preview counts, invoices new and updated).
  */
 export const APPLY_BACKFILL_SQL = `
 with plan as (
@@ -723,7 +723,9 @@ with plan as (
            'installs', (select count(*) from rtouch_i),
            'pms', (select count(*) from rtouch_p),
            'lines', (select count(*) from ins) + (select count(*) from rins),
-           'invoices', (select count(*) from up) + (select count(*) from rup)
+           'invoices', (select count(*) from up) + (select count(*) from rup),
+           'invoicesNew', ($8::jsonb->>'invoicesNew')::int,
+           'invoicesUpdated', ($8::jsonb->>'invoicesUpdated')::int
          )
     from ok
    where ok.go
@@ -827,7 +829,15 @@ export async function applyBillingBackfillFor(
         location: i.location,
       })),
     );
-    const run = { files: files.map((f) => f.name).join(", "), wos: before.plans.length, counts: before.counts };
+    // Past runs say how many invoices were new and how many updated ones already here (Grok, 12/3).
+    const written = [...tickets, ...records].flatMap((p) => p.invoices.filter(writesInvoice));
+    const run = {
+      files: files.map((f) => f.name).join(", "),
+      wos: before.plans.length,
+      counts: before.counts,
+      invoicesNew: written.filter((i) => i.change === "new").length,
+      invoicesUpdated: written.filter((i) => i.change === "updated").length,
+    };
     const r = (
       await sql.query<{
         go: boolean;
@@ -883,7 +893,8 @@ export type BackfillRun = {
   by: string | null;
   files: string | null;
   wos: number | null;
-  written: { tickets: number; installs: number; pms: number; lines: number; invoices: number } | null;
+  /** invoicesNew and invoicesUpdated since 12/3; null on older runs. */
+  written: { tickets: number; installs: number; pms: number; lines: number; invoices: number; invoicesNew: number | null; invoicesUpdated: number | null } | null;
 };
 
 /** Admin: the latest Billing Backfill runs (Writes), newest first. */
@@ -902,7 +913,15 @@ export async function listBackfillRunsFor(sql: Q, userId: string, limit = 10): P
       files: r.files,
       wos: r.wos == null ? null : Number(r.wos),
       written: w
-        ? { tickets: Number(w.tickets) || 0, installs: Number(w.installs) || 0, pms: Number(w.pms) || 0, lines: Number(w.lines) || 0, invoices: Number(w.invoices) || 0 }
+        ? {
+            tickets: Number(w.tickets) || 0,
+            installs: Number(w.installs) || 0,
+            pms: Number(w.pms) || 0,
+            lines: Number(w.lines) || 0,
+            invoices: Number(w.invoices) || 0,
+            invoicesNew: w.invoicesNew == null ? null : Number(w.invoicesNew),
+            invoicesUpdated: w.invoicesUpdated == null ? null : Number(w.invoicesUpdated),
+          }
         : null,
     };
   });

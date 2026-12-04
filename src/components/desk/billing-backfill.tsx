@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, FileUp, Receipt } from "lucide-react";
 import { toast } from "sonner";
 import { applyBillingBackfill, listBillingBackfillRuns, previewBillingBackfill, type BackfillFile, type BackfillPreview, type BackfillRun } from "@/lib/ops/billing-backfill-api";
-import { BACKFILL_KIND_LABEL, BACKFILL_STATUS_LABEL, type BackfillInvoicePlan, type BackfillPlan, type BackfillStatus } from "@/lib/ops/billing-backfill";
+import { BACKFILL_KIND_LABEL, BACKFILL_STATUS_LABEL, invoiceChangeText, sheetColumnsNote, type BackfillInvoicePlan, type BackfillPlan, type BackfillStatus } from "@/lib/ops/billing-backfill";
 import { chargesTotal } from "@/lib/ops/charges";
 import { discountLabel } from "@/lib/ops/discount";
 import { Badge } from "@/components/ui/badge";
@@ -186,6 +186,16 @@ export function BillingBackfillButton() {
               </span>
             ) : null}
           </div>
+          {preview ? (
+            // How each file was read (12/3): the columns used, the ones not, and a missing Invoice status said once.
+            <ul className="mt-1 space-y-0.5 text-[11px] text-muted-foreground" data-testid="backfill-columns">
+              {preview.sheets.map((s) => (
+                <li key={`${s.file}/${s.sheet}`} className={cn("break-words", s.missing.length ? "text-destructive" : "")}>
+                  <span className="font-medium">{s.file}:</span> {sheetColumnsNote(s)}
+                </li>
+              ))}
+            </ul>
+          ) : null}
 
           {preview ? (
             <>
@@ -194,6 +204,11 @@ export function BillingBackfillButton() {
                 <Badge variant="warn">Will write: invoices only {n(preview.counts.invoices)}</Badge>
                 <Badge variant="outline">Already there {n(preview.counts.same)}</Badge>
                 {preview.counts.skip ? <Badge variant="danger">Skipped {n(preview.counts.skip)}</Badge> : null}
+                {preview.counts.invoicesNew + preview.counts.invoicesUpdated ? (
+                  <Badge variant="success" data-testid="backfill-invoice-counts">
+                    Invoices: {n(preview.counts.invoicesNew)} new · {n(preview.counts.invoicesUpdated)} to update
+                  </Badge>
+                ) : null}
                 {preview.counts.doubleBill ? <Badge variant="danger">Possible double bills {n(preview.counts.doubleBill)}</Badge> : null}
                 {preview.counts.nsMismatch ? <Badge variant="warn">NetSuite ≠ charges {n(preview.counts.nsMismatch)}</Badge> : null}
                 {preview.counts.corrigoMismatch ? <Badge variant="warn">Corrigo ≠ NetSuite {n(preview.counts.corrigoMismatch)}</Badge> : null}
@@ -283,7 +298,7 @@ export function BillingBackfillButton() {
                 </Button>
                 {preview.applied ? null : (
                   <Button type="button" disabled={write.isPending || !writable.length} onClick={() => write.mutate()} data-testid="backfill-write">
-                    {write.isPending ? "Writing…" : `Write ${n(writable.length)} WO${writable.length === 1 ? "" : "s"}`}
+                    {write.isPending ? "Writing…" : `Write ${n(writable.length)} WO${writable.length === 1 ? "" : "s"}${invoiceCountText(writable)}`}
                   </Button>
                 )}
               </div>
@@ -449,13 +464,22 @@ function LineList({ title, lines }: { title: string; lines: { item: string; desc
   );
 }
 
-/** One invoice's outcome: will write (new, or NetSuite's status since), already there, or skipped, and why. */
+/** " · 2 new invoices, 1 update" for the WOs ticked to write (Grok, 12/3); nothing when they write no invoices. */
+function invoiceCountText(plans: BackfillPlan[]): string {
+  const inv = plans.flatMap((p) => p.invoices);
+  const added = inv.filter((i) => i.change === "new").length;
+  const updated = inv.filter((i) => i.change === "updated").length;
+  const parts = [added ? `${n(added)} new invoice${added === 1 ? "" : "s"}` : "", updated ? `${n(updated)} update${updated === 1 ? "" : "s"}` : ""].filter(Boolean);
+  return parts.length ? ` · ${parts.join(", ")}` : "";
+}
+
+/** One invoice's outcome: will write (new), will update (what NetSuite changed), already there, or skipped, and why. */
 function InvoiceOutcome({ i }: { i: BackfillInvoicePlan }) {
   const text =
     i.change === "new"
       ? "will write · new"
       : i.change === "updated"
-        ? `will write · was ${i.before?.status}${i.before?.remaining !== i.remaining ? `, ${money(i.before?.remaining)} left` : ""}`
+        ? `will update · ${invoiceChangeText(i) || "date, SO or location"}`
         : i.change === "skip"
           ? "skipped"
           : "already there";
@@ -492,7 +516,11 @@ function PastRuns({ runs, loading }: { runs: BackfillRun[] | undefined; loading:
               {r.files ? <span className="min-w-0 break-words text-muted-foreground">{r.files}</span> : null}
               <span>
                 {r.wos != null ? `${plural(r.wos, "WO")} · ` : ""}
-                {r.written ? `wrote ${recordsText(r.written)}, ${plural(r.written.lines, "line")}, ${plural(r.written.invoices, "invoice")}` : ""}
+                {r.written
+                  ? `wrote ${recordsText(r.written)}, ${plural(r.written.lines, "line")}, ${plural(r.written.invoices, "invoice")}${
+                      r.written.invoicesNew != null && r.written.invoicesUpdated != null ? ` (${n(r.written.invoicesNew)} new, ${n(r.written.invoicesUpdated)} updated)` : ""
+                    }`
+                  : ""}
               </span>
             </li>
           ))}
