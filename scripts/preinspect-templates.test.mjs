@@ -265,6 +265,10 @@ test("Apply on a site that's all empty and all matched can mark the site Passed;
   assert.deepEqual([after.inspector, after.inspectedOn, after.siteContact, after.notes, after.overrideReason], [null, null, null, null, null]);
   const again = await T.planTemplateApply(db.sql, { templateId: t.id, installId: card.id });
   assert.equal(again.fills, 0, "applied twice: nothing left to fill");
+  assert.equal(again.confirm, "Nothing to fill: each matching machine's checks already have something on them, so nothing would change.");
+  const other = await install(db, "ZZ Other Models Cafe", ["Bunn ITCB-DV"]);
+  const none = await T.planTemplateApply(db.sql, { templateId: t.id, installId: other.id });
+  assert.equal(none.confirm, "No machine here matches this template by model, so nothing would change.");
   await db.pg.close();
 });
 

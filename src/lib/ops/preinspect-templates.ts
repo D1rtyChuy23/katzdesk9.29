@@ -253,6 +253,10 @@ export async function listPreinspectTemplates(sql: Sql, viewer: TemplateViewer):
 
 /** The confirm's words: what Apply sets, said plainly (Pass, the site Passed, Existing passes a machine). */
 export function applyConfirmText(p: Pick<TemplateApplyPlan, "fills" | "passes" | "photos" | "existing" | "machines">): string {
+  if (!p.machines.length) return "No machine here matches this template by model, so nothing would change.";
+  if (!p.fills && !p.machines.some((m) => Object.keys(m.set).length)) {
+    return "Nothing to fill: each matching machine's checks already have something on them, so nothing would change.";
+  }
   const parts = [
     `Fills ${plural(p.fills, "empty check")} on ${plural(p.machines.length, "machine")} and copies ${plural(p.photos, "photo")}.`,
     p.passes ? `It sets checks to Pass (${p.passes}) and may mark the site Passed.` : "It sets no check to Pass, but may still change the site's result.",
