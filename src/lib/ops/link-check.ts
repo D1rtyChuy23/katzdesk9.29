@@ -3,7 +3,7 @@ import { getSql, type Sql } from "@/lib/db";
 import { canReviewNames, deskMiddleware } from "@/lib/ops/access";
 import { isWalkIn, normalizeCustomerKey } from "@/lib/ops/customer-key";
 import { findUnitMismatches, type UnitMismatch } from "@/lib/ops/inspection-api";
-import { classifyPulledRecord, type KeptReason, type PulledRecord } from "@/lib/ops/machine-moves";
+import { classifyPulledRecord, placeInstalledRecords, type KeptReason, type PulledRecord } from "@/lib/ops/machine-moves";
 
 /**
  * Link Check (Phase 0 of "One Record Per Machine Plan", Chuy 11/24): a read-only look at how records point at customers
@@ -610,9 +610,41 @@ export function compareMismatches(today: UnitMismatch[], byMachine: UnitMismatch
   return { today: a.size, byMachine: b.size, differ };
 }
 
+/**
+ * "Place them" (12/4): every warehouse record still pulled for an install that's Installed goes through the Installed
+ * step, one install at a time (each its own step, so one that fails keeps none of its own saves and the rest go on).
+ * A record that can't go stays pulled with its reason. Admins only, as Link Check is.
+ */
+export async function placePulledForInstalledFor(
+  sql: Sql,
+  userId: string,
+): Promise<{ placed: number; kept: number; failed: { installId: number; error: string }[] }> {
+  if (!(await canReviewNames(sql, userId))) throw new Error(LINK_CHECK_ADMIN_ONLY);
+  const installs = await sql.query<{ id: number }>(
+    `select distinct i.id from assets a join installs i on i.id = a.install_id
+      where a.status = 'assigned' and (coalesce(i.complete, false) or coalesce(i.equip_status, '') = 'Installed')
+      order by i.id`,
+  );
+  const out = { placed: 0, kept: 0, failed: [] as { installId: number; error: string }[] };
+  for (const { id } of installs) {
+    try {
+      const r = await placeInstalledRecords(sql, Number(id), userId);
+      out.placed += r.placed.length;
+      out.kept += r.kept.length;
+    } catch (e) {
+      out.failed.push({ installId: Number(id), error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return out;
+}
+
 async function ready() {
   return getSql();
 }
+
+export const placePulledForInstalled = createServerFn({ method: "POST" })
+  .middleware([deskMiddleware])
+  .handler(async ({ context }) => placePulledForInstalledFor(await ready(), context.userId));
 
 export const getLinkCheck = createServerFn({ method: "GET" })
   .middleware([deskMiddleware])

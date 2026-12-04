@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getLinkCheck, type NameLinkReport, type NameSample } from "@/lib/ops/link-check";
+import { getLinkCheck, placePulledForInstalled, type NameLinkReport, type NameSample } from "@/lib/ops/link-check";
 import { notLoadedText } from "@/lib/ops/load-problem";
 import { MACHINE_STATUS_LABEL } from "@/lib/ops/machine-status";
 import { getReadById, listGapText, setReadById, sweepReadIds, type IdFix, type ListDiff, type ReadByIdArea } from "@/lib/ops/read-by-id";
@@ -15,7 +15,7 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 
 /**
  * Link Check (Phase 0 of "One Record Per Machine Plan", 11/24): how records point at customers and machines today.
- * Read-only, admins only. Its counts decide what the next phases backfill and what needs a person first.
+ * Read-only (but for Set ids, the area switches and Place them), admins only. Its counts decide what the next phases backfill and what needs a person first.
  */
 function Page() {
   const q = useQuery({ queryKey: ["link-check"], queryFn: () => getLinkCheck(), staleTime: 60_000 });
@@ -244,6 +244,7 @@ function Page() {
                       ))}
                     </ul>
                   ) : null}
+                  <PlacePulled count={r.machines.pulledInstalled.find((g) => g.reason === "can be placed")?.count ?? 0} />
                 </li>
               ) : null}
               {r.machines.mismatchesBothWays ? (
@@ -380,6 +381,52 @@ const READ_KEYS = [
   "account-geo",
   "address-report",
 ];
+
+/**
+ * "Place them" (12/4): records pulled for an install that was already Installed go to its account, as marking it
+ * Installed does now. Ones that can't go stay listed above with their reason.
+ */
+function PlacePulled({ count }: { count: number }) {
+  const qc = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const place = useMutation({
+    mutationFn: () => placePulledForInstalled(),
+    onSuccess: (r) => {
+      setConfirming(false);
+      const msg = `Placed ${fmt(r.placed)} ${r.placed === 1 ? "record" : "records"}${r.kept ? ` · ${fmt(r.kept)} ${r.kept === 1 ? "stays" : "stay"} pulled` : ""}`;
+      if (r.failed.length) toast.error(`${msg} · ${r.failed.length} install${r.failed.length === 1 ? "" : "s"} failed: ${r.failed.map((f) => `#${f.installId} (${f.error})`).join(", ")}`);
+      else toast.success(msg);
+      void qc.invalidateQueries({ queryKey: ["link-check"] });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not place them"),
+  });
+  if (!count) return null;
+  return (
+    <div className="mt-2" data-testid="place-pulled">
+      {!confirming ? (
+        <Button size="sm" onClick={() => setConfirming(true)} data-testid="place-pulled-start">
+          Place them…
+        </Button>
+      ) : (
+        <div className="max-w-2xl rounded-md border border-primary/40 bg-muted/40 p-2.5 text-sm" data-testid="place-pulled-confirm">
+          <p>
+            {fmt(count)} warehouse {count === 1 ? "record goes" : "records go"} to {count === 1 ? "its install's account" : "their installs' accounts"}, as marking
+            the install Installed does now. Each machine's history gets a "placed" line dated today. Records that can't go stay
+            listed with their reason.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button size="sm" disabled={place.isPending} onClick={() => place.mutate()} data-testid="place-pulled-confirm-go">
+              {place.isPending ? "Placing…" : `Place ${fmt(count)}`}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={place.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Reading by id (phase C5): Set ids first, then each area's lists by name and by id side by side, and the switch that
