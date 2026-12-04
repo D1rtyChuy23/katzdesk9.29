@@ -239,6 +239,8 @@ test("skips: merged, Walk-In, no record, two tickets; a PM's WO goes on the PM (
     doubleBill: 0,
     nsMismatch: 2,
     corrigoMismatch: 0,
+    invoicesNew: 3,
+    invoicesUpdated: 0,
     warnings: 2,
     held: 0,
     byKind: { service: 2, tlc: 0, install: 0, pm: 1 },

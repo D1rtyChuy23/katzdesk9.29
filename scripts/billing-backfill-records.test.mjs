@@ -189,8 +189,8 @@ test("the eight skipped WOs: each goes on its install or PM, with its invoice an
   );
   assert.equal((await one(sql, "select count(*)::int as n from activity where entity_type = 'pm'")).n, 5);
   const run = await one(sql, "select run_by, files, wos, written, counts->>'write' as w from billing_backfill_runs");
-  assert.deepEqual([run.run_by, run.files, run.wos, run.written, run.w], ["chuy", "charges.csv, invoices.csv", 8, { tickets: 0, installs: 3, pms: 5, lines: 9, invoices: 8 }, "8"]);
-  assert.deepEqual((await api.listBackfillRunsFor(sql, "u-owner")).map((r) => [r.by, r.wos, r.written]), [["chuy", 8, { tickets: 0, installs: 3, pms: 5, lines: 9, invoices: 8 }]]);
+  assert.deepEqual([run.run_by, run.files, run.wos, run.written, run.w], ["chuy", "charges.csv, invoices.csv", 8, { tickets: 0, installs: 3, pms: 5, lines: 9, invoices: 8, invoicesNew: 8, invoicesUpdated: 0 }, "8"]);
+  assert.deepEqual((await api.listBackfillRunsFor(sql, "u-owner")).map((r) => [r.by, r.wos, r.written]), [["chuy", 8, { tickets: 0, installs: 3, pms: 5, lines: 9, invoices: 8, invoicesNew: 8, invoicesUpdated: 0 }]]);
 
   // Run again: every WO is there already, nothing to write.
   const again = await preview(sql, f);
