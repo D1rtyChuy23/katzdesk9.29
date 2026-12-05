@@ -1,6 +1,7 @@
 import { Link, useRouter, useRouterState } from "@tanstack/react-router";
 import {
   BarChart3,
+  Link2,
   BookOpen,
   Boxes,
   ClipboardList,
@@ -38,7 +39,7 @@ import { SignedIn, SignedOut, UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { LAST_PATH_KEY, RESUMED_KEY, readPrefs } from "@/lib/ops/prefs";
 import type { DeskRole } from "@/lib/ops/access";
-import { menuFor, WAREHOUSE_PAGES, type MenuGroup, type MenuItem, type MenuTo } from "@/lib/ops/side-menu";
+import { homeFor, menuFor, WAREHOUSE_PAGES, type MenuGroup, type MenuItem, type MenuTo } from "@/lib/ops/side-menu";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
@@ -83,6 +84,7 @@ const ICONS: Record<MenuTo, typeof CalendarClock> = {
   "/analytics": BarChart3,
   "/settings": SlidersHorizontal,
   "/access": Users,
+  "/link-check": Link2,
 };
 
 function itemActive(pathname: string, item: MenuItem) {
@@ -192,10 +194,10 @@ function NavLinks({
 }
 
 /** `compact`: on a phone (the menu drawer) the logo and wordmark sit on one short row so the whole menu fits. */
-function Brand({ compact = false }: { compact?: boolean }) {
+function Brand({ compact = false, role }: { compact?: boolean; role?: DeskRole | null }) {
   return (
     <Link
-      to="/"
+      to={homeFor(role)}
       className={cn("group flex flex-col items-start px-4", compact && "max-sm:w-fit max-sm:flex-row max-sm:items-center max-sm:gap-3")}
       aria-label="Katz Desk home"
       data-testid="brand-block"
@@ -311,7 +313,7 @@ export function AppShell({
       <aside className="sticky top-0 hidden h-svh w-60 shrink-0 flex-col overflow-hidden bg-gradient-to-b from-ink to-[#241c15] text-ink-foreground md:flex">
         <SidebarClouds />
         <div className="relative px-2 pt-5 pb-4">
-          <Brand />
+          <Brand role={role} />
         </div>
         <div className="relative flex-1 overflow-y-auto px-2 pb-4">
           <NavLinks isAdmin={isAdmin} role={role} />
@@ -342,7 +344,7 @@ export function AppShell({
             {menuDue ? <span className="absolute top-1.5 right-1.5 size-2.5 rounded-full bg-katz-gold ring-2 ring-background" data-testid="open-menu-dot" /> : null}
           </Button>
           {/* Phones show the logo only, so the menu, logo, My View, theme and bell fit on one row. */}
-          <Link to="/" className="flex items-center gap-2 max-sm:min-h-10 md:hidden">
+          <Link to={homeFor(role)} className="flex items-center gap-2 max-sm:min-h-10 md:hidden">
             <img src="/brand/katz-coffee-mark.svg" alt="Katz Coffee" width={334} height={177} className="h-7 w-auto" />
             <span className="font-display text-lg leading-none font-medium tracking-tight max-sm:hidden">
               Katz <span className="italic text-muted-foreground">Desk</span>
@@ -379,7 +381,7 @@ export function AppShell({
         <SheetContent side="left" className="flex w-64 flex-col overflow-hidden bg-gradient-to-b from-ink to-[#241c15] p-0 text-ink-foreground sm:max-w-64">
           <SidebarClouds />
           <div className="relative shrink-0 px-2 py-5 max-sm:py-3">
-            <Brand compact />
+            <Brand compact role={role} />
           </div>
           <div className="sheet-scroll relative min-h-0 flex-1 overflow-y-auto px-2">
             <NavLinks onNavigate={() => setOpen(false)} isAdmin={isAdmin} role={role} />

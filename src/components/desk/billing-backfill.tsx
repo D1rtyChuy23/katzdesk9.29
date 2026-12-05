@@ -180,9 +180,9 @@ export function BillingBackfillButton() {
             />
             {preview ? (
               <span className="text-xs text-muted-foreground" data-testid="backfill-sheets">
-                {preview.sheets.map((s) => `${s.file}: ${s.kind}, ${n(s.rows)} rows`).join(" · ")}
+                {/* Rows without a WO, each file's own (12/4): one total after the last file read as that file's. */}
+                {preview.sheets.map((s) => `${s.file}: ${s.kind}, ${n(s.rows)} rows${s.skipped ? ` (${n(s.skipped)} without a WO)` : ""}`).join(" · ")}
                 {preview.ignored.length ? ` · not read (no WO column): ${preview.ignored.join(", ")}` : ""}
-                {preview.skippedRows ? ` · ${n(preview.skippedRows)} rows without a WO` : ""}
               </span>
             ) : null}
           </div>

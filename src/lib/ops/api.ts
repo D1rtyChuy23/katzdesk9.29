@@ -2895,6 +2895,7 @@ export async function returnAssetToWarehouseFor(sql: any, data: { id: number; si
 	const unit = { model: String(prev.model ?? ""), serial: prev.serial ?? null };
 	const { flagRackArrival } = await import("@/lib/ops/rack-stock");
 	const who = await deskUsername(sql, context.userId);
+	const admin = await canReviewNames(sql, context.userId);
 	// One step (M5 part 2, Chuy 12/4): the record back on its rack, and a record at the account takes its machine's
 	// account unit off the account with it (kept as a hidden copy), or none of it.
 	await oneStep(
@@ -2903,7 +2904,8 @@ export async function returnAssetToWarehouseFor(sql: any, data: { id: number; si
 			// Read again, locked: an Assign or an Installed step that landed since the read above decides what comes off.
 			const cur = (await tx.query("select status, sold_to, machine_id from assets where id = $1 for update", [data.id]))[0];
 			if (!cur) throw new Error("Asset not found");
-			if (returnTakesUnits(cur)) await takeMachineOffAccounts(tx, cur, { userId: context.userId, name: who });
+			// A locked unit on the account comes off only for an Admin (Chuy, 12/4).
+			if (returnTakesUnits(cur)) await takeMachineOffAccounts(tx, cur, { userId: context.userId, name: who }, { allowLocked: admin });
 			if (prev.install_id) {
 				const dealId = await stampWarehouseSerial(tx, "installs", prev.install_id, unit, "clear", false);
 				if (dealId) await stampWarehouseSerial(tx, "deals", Number(dealId), unit, "clear", false);

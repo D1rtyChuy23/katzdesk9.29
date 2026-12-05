@@ -17,7 +17,7 @@ const OWNER = [
   ["Assets", ["Equipment", "Equipment Mismatches", "Barn Warehouse", "Locations", "Modules"]],
   ["Shop", ["Rebuilds", "Item Catalog", "Inventory Count", "The Library"]],
   ["Billing & Reports", ["Invoices", "Analytics"]],
-  ["Admin", ["Settings", "Access"]],
+  ["Admin", ["Settings", "Access", "Link Check"]],
 ];
 
 test("the owner sees every group in work order", () => {
@@ -29,8 +29,8 @@ test("the Admin role sees everything, Access too (11/20)", () => {
   assert.deepEqual(shape(menuFor("admin", false)), OWNER);
 });
 
-test("the Service role: no Clean Names, no Invoices, no Access", () => {
-  const service = OWNER.map(([g, items]) => [g, items.filter((l) => !["Clean Names", "Invoices", "Access"].includes(l))]);
+test("the Service role: no Clean Names, no Invoices, no Access, no Link Check", () => {
+  const service = OWNER.map(([g, items]) => [g, items.filter((l) => !["Clean Names", "Invoices", "Access", "Link Check"].includes(l))]);
   assert.deepEqual(shape(menuFor("service", false)), service);
   assert.deepEqual(shape(menuFor(null, false)), service);
 });
@@ -84,4 +84,13 @@ test("the Parts page reads Item Catalog, and its search leads with the MPN", () 
   assert.match(page, />Item Catalog<\/h1>/);
   assert.match(page, /The NetSuite item list: parts, filters, service, equipment and dispensers/);
   assert.match(page, /placeholder="Search by MPN, SKU or name…" label="Search the item catalog"/);
+});
+
+test("the logo goes to each role's own first page: Customers for sales, the barn for the warehouse (12/4)", async () => {
+  const { homeFor } = await import("../src/lib/ops/side-menu.ts");
+  assert.equal(homeFor("sales"), "/customers");
+  assert.equal(homeFor("warehouse"), "/warehouse");
+  assert.equal(homeFor("service"), "/");
+  assert.equal(homeFor("admin"), "/");
+  assert.equal(homeFor(null), "/");
 });
